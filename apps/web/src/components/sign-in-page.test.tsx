@@ -483,7 +483,8 @@ describe("Connect Memberful", () => {
   it("prefills the email from Memberful, focuses the password and lets the member start over", async () => {
     const user = userEvent.setup();
     history.replaceState({ kept: 1, memberfulCodeAsked: "old@example.com" }, "", "/session/new?memberful=taken&email_address=ada%40example.com&other=1#top");
-    render(<SignInPage workspace={{ ...withMemberful, memberfulCodes: true }} onSignedIn={vi.fn()} />, { wrapper: FlashProvider });
+    const optional = { ...withMemberful, memberfulCodes: true, account: { ...withMemberful.account, memberfulSignIn: false } };
+    render(<SignInPage workspace={optional} onSignedIn={vi.fn()} />, { wrapper: FlashProvider });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Email address")).toHaveValue("ada@example.com");
     expect(screen.getByLabelText("Ember password")).toHaveFocus();
@@ -495,6 +496,43 @@ describe("Connect Memberful", () => {
     expect(screen.queryByText(MEMBERFUL_SIGN_IN_PROBLEMS.taken)).not.toBeInTheDocument();
     expect(screen.getByLabelText("Email address")).toHaveValue("");
     expect(screen.getByRole("link", { name: "Continue with Memberful" })).toHaveAttribute("href", "/auth/memberful");
+  });
+
+  it("asks for a code in place of the password while Memberful is members only and Ember emails codes, at the address Memberful gave", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    fetch.mockImplementationOnce(async () => Response.json({}, { status: 202 })).mockImplementationOnce(async () => Response.json({ user: ada }, { status: 201 }));
+    const onSignedIn = vi.fn();
+    const user = userEvent.setup();
+    history.replaceState({ kept: 1, memberfulCodeAsked: "old@example.com" }, "", "/session/new?memberful=taken&email_address=ada%40example.com&other=1#top");
+    render(<SignInPage workspace={{ ...withMemberful, memberfulCodes: true }} onSignedIn={onSignedIn} />, { wrapper: FlashProvider });
+    expect(screen.getByRole("status")).toHaveTextContent("Your Memberful email matches an account here. Get a code by email to connect the two and sign in.");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Email address")).toHaveValue("ada@example.com");
+    expect(`${location.pathname}${location.search}${location.hash}`).toBe("/session/new?other=1#top");
+    expect(history.state).toEqual({ kept: 1, memberfulCodeAsked: null });
+
+    await user.click(screen.getByRole("button", { name: "Email me a code" }));
+    await user.type(await screen.findByRole("textbox", { name: "Sign-in code" }), "12345678{Enter}");
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalledWith(ada));
+    expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as unknown)).toEqual([{ emailAddress: "ada@example.com" }, { emailAddress: "ada@example.com", code: "12345678" }]);
+  });
+
+  it("forgets that a code connects Memberful once the address is another, or the card asks for a password", async () => {
+    const user = userEvent.setup();
+    const load = () => {
+      cleanup();
+      history.replaceState(null, "", "/session/new?memberful=taken&email_address=ada%40example.com");
+      render(<SignInPage workspace={{ ...withMemberful, memberfulCodes: true }} onSignedIn={vi.fn()} />, { wrapper: FlashProvider });
+      expect(screen.getByRole("status")).toBeInTheDocument();
+    };
+    load();
+    await user.type(screen.getByLabelText("Email address"), ".uk");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    load();
+    await user.click(screen.getByRole("button", { name: "Sign in with a password" }));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Password")).toBeInTheDocument();
   });
 
   it("asks for the password to connect Memberful as it signs in", async () => {

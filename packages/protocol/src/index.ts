@@ -1827,7 +1827,8 @@ export const MEMBERFUL_SIGN_IN_PROBLEMS = {
   /**
    * Someone here has the Memberful account's email address already, which matches accounts only where a
    * code Ember emailed proved it the member's, and someone other than an administrator proved it theirs
-   * here too, by joining with a link emailed to it or resetting their password with a code emailed to it.
+   * here too, by joining with a link emailed to it or resetting their password with a code emailed to it,
+   * or whoever they are while Memberful is members only.
    * Their password then connects the two as it signs them in (`PasswordSignIn.connectMemberful`), so it's
    * asked for once.
    */

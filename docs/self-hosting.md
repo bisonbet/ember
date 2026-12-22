@@ -552,7 +552,15 @@ password. Anyone else here with the address is asked for their password first, a
 which connects it: an administrator, whom an address alone never connects, and someone whose address
 nothing proved, such as one who joined with the join link, where anyone can type a colleague's
 address. Only a member with an active membership is connected this way, and never to an account
-connected to another member of the site already.
+connected to another member of the site already. Whoever is connected without a username, as people
+who joined with a password are until they pick one, gets one made from their name.
+
+While Memberful is members only, below, the code is how everyone signs in, so it's enough for those two
+too, and nobody is asked for a password. An administrator, whose password a code emailed to the same
+address resets anyway, is connected as they are, and keeps their password. An account whose address
+nothing proved becomes the address's owner's alone, since someone else may have typed it: its password,
+its sessions on other devices, and the apps connected as it all end, and its rooms and messages stay.
+Someone who signs in on Memberful's page instead is sent back for a code, not a password.
 
 Members only, under Memberful, keeps Ember to the site's members: the sign-in page offers Sign in
 with Memberful in place of its form, asking for a code itself while Ember emails them, Open, the join

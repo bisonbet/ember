@@ -667,11 +667,10 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
       expect(await passwordSignsIn()).toBe(true);
     });
 
-    it("asks someone here who joined with the join link, which proves nothing of their address, for their password, which connects their account", async () => {
-      const administrator = await setUp({ memberful: false });
+    it("asks someone here who joined with the join link, which proves nothing of their address, for their password, which connects their account, beside the password", async () => {
+      await setUp({ membersOnly: false });
       // Anyone with the join link can type a colleague's address before the colleague joins.
       await joinWithLink();
-      await change(administrator, { settings: { memberfulJoin: true, memberfulSignIn: true } });
       fakeMemberful();
       const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
       await expectTaken(await signInWith("katherine@example.com", await codeFor("katherine@example.com")));
@@ -679,7 +678,7 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
     });
 
     it("forgets that someone proved their address once they change it, even back", async () => {
-      const administrator = await setUp();
+      const administrator = await setUp({ membersOnly: false });
       fakeMemberful();
       const member = await joinWithInvitation(administrator);
       for (const emailAddress of ["kj@example.com", katherine.email]) {
@@ -690,10 +689,9 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
       await expectTaken(await signInWith("katherine@example.com", await codeFor("katherine@example.com")));
     });
 
-    it("auto-links a non-admin after resetting their password with an emailed code, but not after CLI recovery and never for an administrator", async () => {
-      const administrator = await setUp({ memberful: false });
+    it("auto-links a non-admin after resetting their password with an emailed code, but not after CLI recovery and never for an administrator, beside the password", async () => {
+      const administrator = await setUp({ membersOnly: false });
       const member = await joinWithLink();
-      await change(administrator, { settings: { memberfulJoin: true, memberfulSignIn: true } });
       fakeMemberful([katherine, { ...dorothy, email: ada.emailAddress }]);
 
       // Before verification, Katherine's join-link account is unverified and gets "taken".
@@ -718,7 +716,7 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
         headers: { "CF-Connecting-IP": nextAddress() },
         body: JSON.stringify({ emailAddress: katherine.email, code: codeIn(resetEmail!), password: "new verified password" }),
       });
-      expect(resetDone.status).toBe(200);
+      expect(resetDone.status).toBe(201);
       expect(await workspaceSql("SELECT email_verified_at FROM users WHERE id = ?", member.user.id)).toEqual([{ email_verified_at: expect.any(String) }]);
 
       const linked = await signInWith("katherine@example.com", await codeFor("katherine@example.com"));
@@ -749,8 +747,8 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
       expect(await workspaceSql("SELECT subject, user_id FROM identities")).toEqual([{ subject: "4242", user_id: member.user.id }]);
     });
 
-    it("never connects an administrator's account by their address, asking for their password, as they connect Memberful from their profile", async () => {
-      const administrator = await setUp();
+    it("never connects an administrator's account by their address beside the password, asking for theirs, as they connect Memberful from their profile", async () => {
+      const administrator = await setUp({ membersOnly: false });
       fakeMemberful([katherine, { ...dorothy, email: ada.emailAddress }]);
       const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
       await expectTaken(await signInWith(ada.emailAddress, await codeFor(ada.emailAddress)));
@@ -762,11 +760,92 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
       await expectTaken(await signInWith("katherine@example.com", await codeFor("katherine@example.com")));
     });
 
-    it.each([
-      ["while Memberful is members only", true],
-      ["beside the password", false],
-    ])("connects an administrator's account once their password follows a right code, so that the next code signs them in by itself, %s", async (_, membersOnly) => {
-      const administrator = await setUp({ membersOnly });
+    describe("while Memberful is members only", () => {
+      it("signs an administrator in by the code alone, connecting their account, which keeps its password and sessions, and gives it a username", async () => {
+        const administrator = await setUp();
+        fakeMemberful([{ ...dorothy, email: ada.emailAddress }]);
+        expect(await workspaceSql("SELECT username FROM users")).toEqual([{ username: null }]);
+        const typed = ada.emailAddress.toUpperCase();
+        const response = await signInWith(typed, await codeFor(typed));
+        expect(response.status, await response.clone().text()).toBe(201);
+        expect(response.headers.getSetCookie()).toEqual([expect.stringMatching(/^__Host-session_token=[\w-]{43};/)]);
+        expect(await signedInAs(response)).toMatchObject({ id: administrator.user.id, administrator: true });
+        expect(await workspaceSql("SELECT issuer, subject, user_id, via FROM identities")).toEqual([{ issuer: SITE, subject: dorothy.id, user_id: administrator.user.id, via: "memberful" }]);
+        // Named after who they are here, not at Memberful.
+        expect(await workspaceSql("SELECT name, username FROM users")).toEqual([{ name: ada.name, username: "adalovelace" }]);
+        expect((await api("/api/me", { headers: as(administrator) })).status).toBe(200);
+        const password = await api("/api/session", { method: "POST", headers: { "CF-Connecting-IP": nextAddress() }, body: JSON.stringify({ emailAddress: ada.emailAddress, password: ada.password }) });
+        expect((await signedInAs(password)).id).toBe(administrator.user.id);
+        // And by itself from then on.
+        expect((await signedInAs(await signInWith(ada.emailAddress, await codeFor(ada.emailAddress)))).id).toBe(administrator.user.id);
+        expect(await count("identities")).toBe(1);
+      });
+
+      it("keeps the username someone picked, and gives one nobody has to someone without", async () => {
+        const administrator = await setUp({ memberful: false });
+        const member = await joinWithLink();
+        await workspaceSql("UPDATE users SET username = 'katherinejohnson' WHERE id = ?", administrator.user.id);
+        await change(administrator, { settings: { memberfulJoin: true, memberfulSignIn: true } });
+        fakeMemberful([katherine, { ...dorothy, email: ada.emailAddress }]);
+        for (const { emailAddress } of [{ emailAddress: katherine.email! }, ada]) expect((await signInWith(emailAddress, await codeFor(emailAddress))).status).toBe(201);
+        expect(await workspaceSql("SELECT id, username FROM users ORDER BY id")).toEqual([
+          { id: administrator.user.id, username: "katherinejohnson" },
+          { id: member.user.id, username: "katherinejohnson2" },
+        ]);
+      });
+
+      it("signs in someone whose address nothing proved by the code alone, whose account is theirs alone then, ending whoever typed the address's ways in", async () => {
+        const administrator = await setUp({ memberful: false });
+        // As anyone with the join link can, before the address's owner joins.
+        const typedFirst = await joinWithLink();
+        await workspaceSql("INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, via) VALUES ('https://sso.example.com', 'typed-first', ?, 0, '', '', 'sso')", typedFirst.user.id);
+        await change(administrator, { settings: { memberfulJoin: true, memberfulSignIn: true } });
+        fakeMemberful();
+        expect((await api("/api/me", { headers: as(typedFirst) })).status).toBe(200);
+
+        const response = await signInWith("katherine@example.com", await codeFor("katherine@example.com"));
+        expect(response.status, await response.clone().text()).toBe(201);
+        expect(await response.json()).toEqual({ user: { ...typedFirst.user, administrator: false } } satisfies MemberfulCodeSignedIn);
+        expect((await signedInAs(response)).id).toBe(typedFirst.user.id);
+        expect((await api("/api/me", { headers: as(typedFirst) })).status).toBe(401);
+        expect(await workspaceSql("SELECT password_digest, email_verified_at FROM users WHERE id = ?", typedFirst.user.id)).toEqual([{ password_digest: null, email_verified_at: expect.any(String) }]);
+        expect(await workspaceSql("SELECT issuer, subject, user_id FROM identities")).toEqual([{ issuer: SITE, subject: katherine.id, user_id: typedFirst.user.id }]);
+        // Nor does the password work once passwords are back.
+        await change(administrator, { settings: { memberfulSignIn: false } });
+        expect(await passwordSignsIn()).toBe(false);
+        // The next code ends nothing.
+        expect((await signedInAs(await signInWith("katherine@example.com", await codeFor("katherine@example.com")))).id).toBe(typedFirst.user.id);
+        expect((await signedInAs(response)).id).toBe(typedFirst.user.id);
+      });
+
+      it("leaves an account as it is when the code can't sign in as it: without an active membership, with the address someone else's in another case, or connected to another member", async () => {
+        const administrator = await setUp({ memberful: false });
+        const member = await joinWithLink();
+        await change(administrator, { settings: { memberfulJoin: true, memberfulSignIn: true } });
+        const site = fakeMemberful([{ ...katherine, subscriptions: [{ active: false }] }]);
+        const unchanged = async () => {
+          expect((await api("/api/me", { headers: as(member) })).status).toBe(200);
+          expect(await workspaceSql("SELECT password_digest IS NULL AS claimed, email_verified_at FROM users WHERE id = ?", member.user.id)).toEqual([{ claimed: 0, email_verified_at: null }]);
+        };
+        const refused = await signInWith("katherine@example.com", await codeFor("katherine@example.com"));
+        expect(await refused.json()).toEqual({ error: MEMBERFUL_SIGN_IN_PROBLEMS.membership });
+        await unchanged();
+
+        site.members = [katherine];
+        await workspaceSql("UPDATE users SET email_address = 'Katherine@example.com' WHERE id = ?", administrator.user.id);
+        await expectTaken(await signInWith("katherine@example.com", await codeFor("katherine@example.com")));
+        await unchanged();
+
+        await workspaceSql("UPDATE users SET email_address = ? WHERE id = ?", ada.emailAddress, administrator.user.id);
+        await workspaceSql("INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, via) VALUES (?, 'another', ?, 0, '', '', 'memberful')", SITE, member.user.id);
+        const taken = await signInWith("katherine@example.com", await codeFor("katherine@example.com"));
+        expect(await taken.json()).toEqual({ error: MEMBERFUL_SIGN_IN_PROBLEMS.taken, field: "password" });
+        await unchanged();
+      });
+    });
+
+    it("connects an administrator's account once their password follows a right code, so that the next code signs them in by itself", async () => {
+      const administrator = await setUp({ membersOnly: false });
       fakeMemberful([{ ...dorothy, email: ada.emailAddress }]);
       const taken = await signInWith(ada.emailAddress, await codeFor(ada.emailAddress));
       expect(taken.status).toBe(403);
@@ -784,9 +863,8 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
     });
 
     it("connects the account of someone whose address nothing proved as their password follows a right code, without asking them to connect it again", async () => {
-      const administrator = await setUp({ memberful: false });
+      await setUp({ membersOnly: false });
       const member = await joinWithLink();
-      await change(administrator, { settings: { memberfulJoin: true, memberfulSignIn: true } });
       fakeMemberful();
       const taken = await signInWith(katherine.email, await codeFor(katherine.email!));
       await expectTaken(taken.clone() as Response);
@@ -798,7 +876,7 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
     });
 
     it("connects an account whose address was typed in another case than it and Memberful have it in", async () => {
-      const administrator = await setUp();
+      const administrator = await setUp({ membersOnly: false });
       fakeMemberful([{ ...dorothy, email: ada.emailAddress }]);
       const typed = ada.emailAddress.toUpperCase();
       const taken = await signInWith(typed, await codeFor(typed));
@@ -811,7 +889,7 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
     });
 
     it("keeps a new digest of a password from before scrypt as it connects an account, as any sign-in with it does", async () => {
-      const administrator = await setUp();
+      const administrator = await setUp({ membersOnly: false });
       await workspaceSql("UPDATE users SET password_digest = ? WHERE id = ?", await pbkdf2Digest(ada.password), administrator.user.id);
       fakeMemberful([{ ...dorothy, email: ada.emailAddress }]);
       const taken = await signInWith(ada.emailAddress, await codeFor(ada.emailAddress));

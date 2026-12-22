@@ -3331,7 +3331,8 @@ export class Workspace extends DurableObject<Env> {
    * Accounts are linked by the issuer and the member's id there, never matched by email address, but for
    * one the single sign-on provider says it verified, while the Single sign-on card says to go by those,
    * or one a code Ember emailed proved the Memberful member's, which links whoever here has it, once, if
-   * only one person does, who proved it theirs here too (`linkVerifiedEmail`).
+   * only one person does, who proved it theirs here too, or, while Memberful is members only, whoever they
+   * are (`linkVerifiedEmail`).
    * What it said of their membership, as of `readAt`, is gone by as a check's is (`settleMembership`),
    * unless the Workspace has gone by a newer read: a member whose membership has lapsed, or who is in no
    * group the card lets in, is suspended, their sessions elsewhere ending, and one whose membership is
@@ -3364,7 +3365,7 @@ export class Workspace extends DurableObject<Env> {
       const otherWays = await this.otherWays(account);
       // Only an account that lets its person in is linked by email address, lest linking it suspend them.
       const byEmail = joins && member.subscribed;
-      const linked = (await this.store.linkedPerson(issuer, member.id, otherWays)) ?? (byEmail ? await this.linkVerifiedEmail(via, issuer, member, readAt, otherWays) : null);
+      const linked = (await this.store.linkedPerson(issuer, member.id, otherWays)) ?? (byEmail ? await this.linkVerifiedEmail(account, via, issuer, member, readAt, otherWays) : null);
       if (linked) {
         await this.keepChecking(via, kept);
         if (linked.status === "deactivated" || linked.status === "banned") return "refused";
@@ -3380,10 +3381,7 @@ export class Workspace extends DurableObject<Env> {
       }
       if (!joins) return "off";
       if (!member.subscribed) return "membership";
-      // Nobody can take an agent's name, which Memberful knows nothing of, nor one with a blocked word.
-      const [agents, { check: blocks }] = await Promise.all([this.store.agentEntries(), this.blockedWordsNow()]);
-      const unlikeAgents = (name: string) => !agents.some((agent) => sameName(agent.name, name));
-      const free = (name: string) => unlikeAgents(name) && !blocks(name);
+      const { unlikeAgents, free } = await this.namesFree();
       // "Member" is Ember's word, not theirs, so blocking it can't leave them nameless.
       const name = member.names.find(free) ?? namelessMember(unlikeAgents);
       const session: StoredSession = { id: sortableId(), user: { id: sortableId(), name }, administrator: false, guest: false, lastActiveAt: Date.now(), theme: null };
@@ -3427,6 +3425,27 @@ export class Workspace extends DurableObject<Env> {
     });
   }
 
+  /** Which names aren't an agent's, and which of those are `free` for someone signing in elsewhere: nobody can take an agent's name, which Memberful knows nothing of, nor one with a blocked word. */
+  private async namesFree(): Promise<{ unlikeAgents: (name: string) => boolean; free: (name: string) => boolean }> {
+    const [agents, { check: blocks }] = await Promise.all([this.store.agentEntries(), this.blockedWordsNow()]);
+    const unlikeAgents = (name: string) => !agents.some((agent) => sameName(agent.name, name));
+    return { unlikeAgents, free: (name) => unlikeAgents(name) && !blocks(name) };
+  }
+
+  /**
+   * Gives `userId`, whom an account elsewhere has just been linked to, a username made from their name, as
+   * someone new who signs in with one starts with, while they have none, as people who joined with a
+   * password, or set Ember up, do until they pick one. Everyone's workspace sockets hear of it.
+   */
+  private async giveUsername(userId: UserId): Promise<void> {
+    const person = await this.store.person(userId);
+    if (!person || person.username !== null) return;
+    const username = await this.firstFreeUsername(person.name, (await this.namesFree()).free);
+    if (username === null) return;
+    await this.store.giveUsername(userId, username, new Date().toISOString());
+    await this.publishPerson(userId);
+  }
+
   /**
    * The username someone new called `name` starts with: `usernameFrom` it, or that with the first number
    * from 2 that makes it nobody's, nor @ember's name or one that `free` says is an agent's, or null if
@@ -3453,14 +3472,29 @@ export class Workspace extends DurableObject<Env> {
    * Links `member`'s account at `issuer`, which `via` signs in with, to whoever here has the email address
    * verified as theirs, as signing in for the first time does (`signInElsewhere`): one the single sign-on
    * provider says it verified, while the Single sign-on card says to go by those, or one a code Ember
-   * emailed proved the Memberful member's (`signInWithMemberfulCode`). Answers whom it linked, as signing
-   * in finds them.
+   * emailed proved the Memberful member's (`signInWithMemberfulCode`). While Memberful is members only in
+   * `account`, the code is how everyone signs in, so it links an administrator too, and someone who never
+   * proved the address theirs, whose account is the member's alone from then on (`claimAccount`), rather
+   * than asking for a password that signs no other member in. Answers whom it linked, as signing in finds
+   * them.
    */
-  private async linkVerifiedEmail(via: SignInElsewhere, issuer: string, member: MemberElsewhere, readAt: number, otherWays: OtherWays): Promise<LinkedPerson | null> {
+  private async linkVerifiedEmail(
+    account: JoinableAccount | null,
+    via: SignInElsewhere,
+    issuer: string,
+    member: MemberElsewhere,
+    readAt: number,
+    otherWays: OtherWays,
+  ): Promise<LinkedPerson | null> {
     if (!member.emailVerified || member.emailAddress === null) return null;
     if (via === "sso" && !(await this.ssoProvider())?.linksVerifiedEmails) return null;
-    const userId = await this.store.linkVerifiedEmail(linkedAccountOf(issuer, member), via, member.emailAddress, readAt, new Date().toISOString());
-    return userId === null ? null : this.store.linkedPerson(issuer, member.id, otherWays);
+    const byCodeAlone = via === "memberful" && rulesOf(account, via).only;
+    const unproven = byCodeAlone ? await this.store.unprovenHolder(member.emailAddress, issuer) : null;
+    if (unproven !== null) await this.claimAccount(unproven);
+    const userId = await this.store.linkVerifiedEmail(linkedAccountOf(issuer, member), via, member.emailAddress, readAt, new Date().toISOString(), byCodeAlone);
+    if (userId === null) return null;
+    await this.giveUsername(userId);
+    return this.store.linkedPerson(issuer, member.id, otherWays);
   }
 
   /**
@@ -3623,6 +3657,7 @@ export class Workspace extends DurableObject<Env> {
       const connected = await this.store.connectIdentity(connecting, linkedAccountOf(issuer, member), via, readAt, !member.subscribed, new Date().toISOString(), kept);
       if (!connected) return "refused";
       this.linkedSites.add(issuer);
+      await this.giveUsername(userId);
     }
     await this.keepChecking(via, kept);
     if (tokenDigest === null) {
@@ -3893,13 +3928,30 @@ export class Workspace extends DurableObject<Env> {
    * password it replaces, from inside a change that's closing sockets (`closingSockets`).
    */
   private async replacePassword(userId: UserId, passwordDigest: string, resetCodeDigest: string | null = null): Promise<void> {
+    await this.endingSessionsOf(userId, (dueAt, now) => this.store.resetPassword(userId, passwordDigest, CloseCode.Reconnect, dueAt, now, resetCodeDigest));
+  }
+
+  /**
+   * Makes the account of `userId`, who never proved its email address theirs, the address's owner's, whom a
+   * code Ember emailed just proved it to be, ending whatever way in anyone else had (`Store.claimAccount`),
+   * from inside a change that's closing sockets (`closingSockets`).
+   */
+  private async claimAccount(userId: UserId): Promise<void> {
+    await this.endingSessionsOf(userId, (dueAt, now) => this.store.claimAccount(userId, CloseCode.Reconnect, dueAt, now));
+  }
+
+  /**
+   * Saves `change`, which ends every session of `userId`, unlinking accounts elsewhere, and queues closing
+   * their sockets, due at `dueAt`, answering whether it queued any, and closes those here at once.
+   */
+  private async endingSessionsOf(userId: UserId, change: (dueAt: number, now: string) => Promise<boolean>): Promise<void> {
     const now = Date.now();
     // As when signing out, until the database says it queued nothing.
     let queued = true;
     try {
       queued = await this.sessions.change(
         (session) => session.user.id === userId,
-        () => this.store.resetPassword(userId, passwordDigest, CloseCode.Reconnect, now, new Date(now).toISOString(), resetCodeDigest),
+        () => change(now, new Date(now).toISOString()),
       );
       this.cancelPasswordResets(userId);
     } finally {
@@ -4181,9 +4233,10 @@ export class Workspace extends DurableObject<Env> {
    * right, which spends it, unless Memberful can't be asked. A code emailed for another site than `api`'s,
    * as before an administrator gave Ember another site's keys, answers "failed". The code proves the
    * address is the member's, so it links them to whoever here proved it theirs too, by joining with a
-   * link emailed to it, where signing in on Memberful's page asks them for their password
-   * (`linkVerifiedEmail`). Anyone else here with the address is asked for theirs too, which connects the
-   * member's account (`connectMemberfulMatch`), so the answer has it.
+   * link emailed to it, where signing in on Memberful's page asks them for their password, and, while
+   * Memberful is members only, to whoever here has it (`linkVerifiedEmail`). Anyone else here with the
+   * address is asked for theirs too, which connects the member's account (`connectMemberfulMatch`), so
+   * the answer has it.
    */
   async signInWithMemberfulCode(ip: string, emailAddress: string, codeDigest: string, api: MemberfulApi, tokenDigest: string, client: Client): Promise<MemberfulCodeOutcome> {
     if (!this.signInAttempts.attempt(ip)) return "limited";
