@@ -5109,9 +5109,9 @@ export class WorkspaceStore {
    * Makes the account of `userId`, who never proved its email address theirs, the address's owner's, who
    * just has: marks the address verified at `now` and ends every way in that whoever typed it had, as
    * they may have been someone else. That's its password, its sessions, whose sockets it queues closing
-   * with `code` in every room they're in, due at `dueAt`, the accounts elsewhere it's connected to, and
-   * the apps and AI apps signed in to as them, with their push subscriptions. Answers whether it queued
-   * any.
+   * with `code` in every room they're in, due at `dueAt`, the accounts elsewhere it's connected to, the
+   * sign-ins they made, or were making, to apps, and the AI apps connected as them, with their push
+   * subscriptions. Answers whether it queued any.
    */
   async claimAccount(userId: UserId, code: CloseCode, dueAt: number, now: string): Promise<boolean> {
     const [queued] = await this.db.batch([
@@ -5124,6 +5124,7 @@ export class WorkspaceStore {
       statement(`DELETE FROM pending_identities WHERE user_id = ?`, userId),
       statement(`DELETE FROM memberful_connection_codes WHERE user_id = ?`, userId),
       statement(`DELETE FROM password_resets WHERE user_id = ?`, userId),
+      statement(`DELETE FROM app_sign_ins WHERE user_id = ?`, userId),
       statement(`DELETE FROM own_app_sign_ins WHERE user_id = ?`, userId),
       statement(`DELETE FROM outside_spent_tokens WHERE connection_id IN (SELECT id FROM outside_connections WHERE user_id = ?)`, userId),
       statement(`DELETE FROM outside_connections WHERE user_id = ?`, userId),

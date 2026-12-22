@@ -250,6 +250,30 @@ async function joinWithInvitation(administrator: Session): Promise<Session> {
 const passwordSignsIn = async () =>
   (await api("/api/session", { method: "POST", headers: { "CF-Connecting-IP": nextAddress() }, body: JSON.stringify({ emailAddress: katherine.email, password: PASSWORD }) })).status === 201;
 
+/** Has `userId` signed in to one app themselves, part-way through signing in to another, and connected to an AI app that has replaced a refresh token. */
+async function connectApps(userId: string): Promise<void> {
+  const later = "2999-01-01T00:00:00.000Z";
+  await workspaceSql("INSERT INTO own_app_sign_ins (app_id, user_id, sign_in, signed_in_at) VALUES ('tracker', ?, 'sealed', '')", userId);
+  await workspaceSql("INSERT INTO app_sign_ins (state, user_id, app_id, name, url, sign_in, expires_at, own) VALUES (?1, ?1, 'calendar', 'Calendar', 'https://calendar.example.com', 'sealed', ?2, 1)", userId, later);
+  await workspaceSql(
+    `INSERT INTO outside_connections (id, user_id, client_id, client_name, redirect_uri, scope, code_digest, code_challenge, code_expires_at, created_at)
+     VALUES (?1, ?1, 'an-app', 'An app', 'https://app.example.com', 'read', ?1, 'challenge', ?2, '')`,
+    ...[userId, later],
+  );
+  await workspaceSql("INSERT INTO outside_spent_tokens (digest, connection_id, expires_at) VALUES (?1, ?1, ?2)", userId, later);
+}
+
+/** Whose apps `connectApps` connected are still connected. */
+async function connectedApps() {
+  const owners = async (column: string, table: string) => ((await workspaceSql(`SELECT ${column} AS id FROM ${table} ORDER BY id`)) as Array<{ id: string }>).map(({ id }) => id);
+  return {
+    signedIn: await owners("user_id", "own_app_sign_ins"),
+    signingIn: await owners("user_id", "app_sign_ins"),
+    outside: await owners("user_id", "outside_connections"),
+    spentTokens: await owners("connection_id", "outside_spent_tokens"),
+  };
+}
+
 /** The cookie that keeps a Memberful account until a password connects it, and forgets it. */
 const MATCH_KEPT = expect.stringMatching(/^__Host-memberful_match=v1\.[\w.-]+; Path=\/; Max-Age=600; HttpOnly; SameSite=Lax; Secure$/) as unknown;
 const MATCH_FORGOTTEN = "__Host-memberful_match=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure";
@@ -799,6 +823,7 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
         // As anyone with the join link can, before the address's owner joins.
         const typedFirst = await joinWithLink();
         await workspaceSql("INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, via) VALUES ('https://sso.example.com', 'typed-first', ?, 0, '', '', 'sso')", typedFirst.user.id);
+        for (const { user } of [administrator, typedFirst]) await connectApps(user.id);
         await change(administrator, { settings: { memberfulJoin: true, memberfulSignIn: true } });
         fakeMemberful();
         expect((await api("/api/me", { headers: as(typedFirst) })).status).toBe(200);
@@ -810,6 +835,8 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
         expect((await api("/api/me", { headers: as(typedFirst) })).status).toBe(401);
         expect(await workspaceSql("SELECT password_digest, email_verified_at FROM users WHERE id = ?", typedFirst.user.id)).toEqual([{ password_digest: null, email_verified_at: expect.any(String) }]);
         expect(await workspaceSql("SELECT issuer, subject, user_id FROM identities")).toEqual([{ issuer: SITE, subject: katherine.id, user_id: typedFirst.user.id }]);
+        // The app they had signed in to, the one they were signing in to and the AI app connected as them are gone, and nobody else's.
+        expect(await connectedApps()).toEqual({ signedIn: [administrator.user.id], signingIn: [administrator.user.id], outside: [administrator.user.id], spentTokens: [administrator.user.id] });
         // Nor does the password work once passwords are back.
         await change(administrator, { settings: { memberfulSignIn: false } });
         expect(await passwordSignsIn()).toBe(false);
