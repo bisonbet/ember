@@ -112,7 +112,7 @@ import { Hang, HANG_CHECK_MS, HANG_TAG } from "./hangs/room";
 import { base36, sortableId } from "./ids";
 import { pushesInChunks, sendPushes } from "./push/delivery";
 import { urlOf } from "./request-url";
-import { addressTag, EVERYONE, heldUpTooLong, REVOCATIONS_KEPT_MS, Revocations, sessionTag, type Revocation } from "./revocations";
+import { addressTag, claimTag, EVERYONE, heldUpTooLong, REVOCATIONS_KEPT_MS, Revocations, sessionTag, type Revocation } from "./revocations";
 import { RoomLog, type RoomEvent } from "./room-log";
 import { listed, ScheduledMessages, type KeptScheduled } from "./scheduled-messages";
 import { searchIndex } from "./search-index";
@@ -952,9 +952,10 @@ export class ChatRoom extends DurableObject<Env> {
    * `threadId` names, only there, if it names one, but as a reply is posted, which goes to no bot. So
    * an app calls neither a webhook, @ember nor an agent, even in a direct message with one, where a
    * message needs no mention to. Answers the message, why the room keeps nothing of it, `MESSAGE_GONE`
-   * when it has no such thread, or null once the room has heard that they were taken out of it, that it
-   * was made private, for an app that reaches only open rooms, or that it was deleted, after the
-   * Workspace checked, as it turns away a socket then.
+   * when it has no such thread, or null once the room has heard that they were taken out of it, that
+   * their account became its address's owner's (`claimTag`), that it was made private, for an app that
+   * reaches only open rooms, or that it was deleted, after the Workspace checked, as it turns away a
+   * socket then.
    */
   async createOutsideMessage(roomId: RoomId, { user, tags, authorizedAt }: OutsideSender, markup: string, threadId?: string): Promise<Message | string | null> {
     return this.serially(async () => {
@@ -1641,9 +1642,10 @@ export class ChatRoom extends DurableObject<Env> {
    * `authorizedAt`, unless it's been moved, sent or deleted since, as from its writer's tab. Forgets it once
    * its writer isn't in the room: the Workspace had them in it no longer, or they've lost access since. Keeps
    * one from before their account was theirs alone for them to send, as someone else may have written it,
-   * and leaves one changed from another tab since the Workspace was asked for the alarm to ask about again.
-   * The Workspace's word, held up too long to trust, as by a busy room, is asked for again later, as when
-   * the Workspace couldn't be asked, rather than taken as its writer gone.
+   * and leaves one changed from another tab since the Workspace was asked for the alarm to ask about again,
+   * as it does one whose writer's account became theirs alone since (`claimTag`). The Workspace's word, held
+   * up too long to trust, as by a busy room, is asked for again later, as when the Workspace couldn't be
+   * asked, rather than taken as its writer gone.
    */
   private async sendDue(roomId: RoomId, due: KeptScheduled, writer: User | "claimed since" | null, authorizedAt: number): Promise<void> {
     if (await this.isDeleted()) return;
@@ -1651,9 +1653,11 @@ export class ChatRoom extends DurableObject<Env> {
     const message = await scheduled.find(due.id);
     if (!message || message.failure !== undefined || message.sendAt > new Date().toISOString()) return;
     if (heldUpTooLong(authorizedAt)) throw new Error("The Workspace's word on who's in the room was held up too long to trust");
-    if (!writer || (await this.revocationsFor(roomId).refuse([message.creatorId], authorizedAt))) return scheduled.remove(message.id);
+    const revocations = this.revocationsFor(roomId);
+    if (!writer || (await revocations.refuse([message.creatorId], authorizedAt))) return scheduled.remove(message.id);
     if (message.authorizedAt !== due.authorizedAt) return;
     if (writer === "claimed since") return scheduled.fail(message.id, SCHEDULED_BEFORE_YOURS);
+    if (await revocations.refuse([claimTag(message.creatorId)], authorizedAt)) return;
     await this.sendScheduled(this.storeFor(roomId), writer, message);
   }
 

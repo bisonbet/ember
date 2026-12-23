@@ -513,29 +513,77 @@ describe("Connect Memberful", () => {
     expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
     expect(screen.getByLabelText("Email address")).toHaveValue("ada@example.com");
     expect(`${location.pathname}${location.search}${location.hash}`).toBe("/session/new?other=1#top");
-    expect(history.state).toEqual({ kept: 1, memberfulCodeAsked: null });
+    expect(history.state).toMatchObject({ kept: 1, memberfulCodeAsked: null });
 
     await user.click(screen.getByRole("button", { name: "Email me a code" }));
     await user.type(await screen.findByRole("textbox", { name: "Sign-in code" }), "12345678{Enter}");
     await waitFor(() => expect(onSignedIn).toHaveBeenCalledWith(ada));
+    expect(history.state).toEqual({ kept: 1, memberfulCodeAsked: null, memberfulMatch: null });
     expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as unknown)).toEqual([{ emailAddress: "ada@example.com" }, { emailAddress: "ada@example.com", code: "12345678" }]);
   });
 
-  it("forgets that a code connects Memberful once the address is another, or the card asks for a password", async () => {
+  it.each([
+    ["is members only", withMemberful],
+    ["and single sign-on are the only ways in", { ...withMemberful, signInWithSso: "Acme", account: { ...withMemberful.account, ssoJoin: true, ssoSignIn: true } }],
+  ])("still asks for that code when the page is loaded again, before one is asked for and once another is wanted, while Memberful %s", async (_, workspace) => {
+    respond(202, {});
+    const user = userEvent.setup();
+    history.replaceState(null, "", "/session/new?memberful=taken&email_address=ada%40example.com");
+    const load = (memberfulCodes = true) => {
+      cleanup();
+      render(<SignInPage workspace={{ ...workspace, memberfulCodes }} onSignedIn={vi.fn()} />, { wrapper: FlashProvider });
+    };
+    const asksForCode = () => {
+      expect(screen.getByRole("status")).toHaveTextContent("Your Memberful email matches an account here. Get a code by email to connect the two and sign in.");
+      expect(screen.getByLabelText("Email address")).toHaveValue("ada@example.com");
+      expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
+    };
+    load();
+    load();
+    asksForCode();
+
+    await user.click(screen.getByRole("button", { name: "Email me a code" }));
+    await screen.findByRole("textbox", { name: "Sign-in code" });
+    load();
+    expect(screen.getByRole("textbox", { name: "Sign-in code" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Request another code" }));
+    asksForCode();
+    load();
+    asksForCode();
+
+    // Its password connects it once Ember stops emailing codes.
+    load(false);
+    expect(screen.getByRole("status")).toHaveTextContent(MEMBERFUL_SIGN_IN_PROBLEMS.taken);
+    expect(screen.getByLabelText("Email address")).toHaveValue("ada@example.com");
+    expect(screen.getByLabelText("Ember password")).toBeInTheDocument();
+
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + MEMBERFUL_MATCH_MINUTES * 60 * 1000);
+    load();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("forgets that a code connects Memberful once the address is another, or the card asks for a password, when the page is loaded again too", async () => {
     const user = userEvent.setup();
     const load = () => {
       cleanup();
-      history.replaceState(null, "", "/session/new?memberful=taken&email_address=ada%40example.com");
       render(<SignInPage workspace={{ ...withMemberful, memberfulCodes: true }} onSignedIn={vi.fn()} />, { wrapper: FlashProvider });
+    };
+    const comeBack = () => {
+      history.replaceState(null, "", "/session/new?memberful=taken&email_address=ada%40example.com");
+      load();
       expect(screen.getByRole("status")).toBeInTheDocument();
     };
-    load();
+    comeBack();
     await user.type(screen.getByLabelText("Email address"), ".uk");
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     load();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    comeBack();
     await user.click(screen.getByRole("button", { name: "Sign in with a password" }));
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Password")).toBeInTheDocument();
+    load();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("asks for the password to connect Memberful as it signs in", async () => {

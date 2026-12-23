@@ -471,9 +471,15 @@ test.describe("Sign in with a code Ember emails", () => {
     await page.goto("/users/me/profile");
     await page.getByRole("link", { name: "Continue with Memberful" }).click();
     await signInThereAs(page, member);
-    await expect(page.getByRole("status")).toHaveText(/Your Memberful email matches an account here/);
-    await expect(page.getByLabel("Password")).toHaveCount(0);
-    await expect(page.getByLabel("Email address")).toHaveValue(joiner.emailAddress);
+    const asksForCode = async () => {
+      await expect(page.getByRole("status")).toHaveText(/Your Memberful email matches an account here/);
+      await expect(page.getByLabel("Password")).toHaveCount(0);
+      await expect(page.getByLabel("Email address")).toHaveValue(joiner.emailAddress);
+    };
+    await asksForCode();
+    // Loaded again before a code is asked for, it asks for one still.
+    await page.reload();
+    await asksForCode();
     await signInWithCode(page, await askForCode(page, joiner.emailAddress));
 
     // Signed in as themselves, on the page they were sent to sign in from.
