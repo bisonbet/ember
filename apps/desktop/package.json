@@ -35,7 +35,7 @@
     "@electron/fuses": "1.8.0",
     "@playwright/test": "1.64.0",
     "@types/node": "^24.19.2",
-    "electron": "45.3.4",
+    "electron": "45.8.2",
     "electron-builder": "26.18.0",
     "typescript": "^5.9.3",
     "vitest": "^4.1.11"
