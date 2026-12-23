@@ -1391,21 +1391,40 @@ const REFUND_MEMBERFUL_CONNECTION_CODE = refundCode("memberful_connection_code",
 const SPEND_MEMBERFUL_CONNECTION_CODE = `DELETE FROM ${CONNECTION_CODE_TO_SPEND} RETURNING code_digest`;
 
 /**
+ * Whether the address `address` is enough to say whose account one at `issuer` is: only one person has it,
+ * whatever its case, who can have one connected and isn't connected to another account there.
+ */
+const linkableByEmail = (address: string, issuer: string) => `lower(users.email_address) = lower(${address}) AND ${CONNECTABLE}
+    AND (SELECT count(*) FROM users AS same WHERE lower(same.email_address) = lower(${address})) = 1
+    AND NOT EXISTS (SELECT 1 FROM identities WHERE identities.user_id = users.id AND identities.issuer = ${issuer})`;
+
+/**
  * Links the account at issuer ?1 with subject ?2, signed in with by way of ?8, its membership read at ?3,
- * named ?5 with the email address ?6, at ?4, to whoever here has the address ?7, whatever its case, if
- * only one person does, and they can have one connected and aren't connected to another account there:
- * what signing in for the first time does with an address the single sign-on provider verified, while
+ * named ?5 with the email address ?6, at ?4, to whoever here has the address ?7, if it can be
+ * (`linkableByEmail`) and `whom` holds of them.
+ */
+const linkingByEmail = (whom: string) => `INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address, via)
+  SELECT ?1, ?2, users.id, ?3, ?4, ?4, ?5, ?6, ?8 FROM users WHERE ${linkableByEmail("?7", "?1")} AND ${whom}
+  RETURNING user_id`;
+
+/**
+ * What signing in for the first time does with an address the single sign-on provider verified, while
  * it's set to, or one a code Ember emailed proved the Memberful member's. Only someone who proved the
  * address is theirs here too, by joining with a link emailed to it, and hasn't changed it since, is
  * linked by it, so that nobody can claim a colleague's address ahead of them, and never an
  * administrator, who connects one from their profile, with their password.
  */
-const LINK_VERIFIED_EMAIL = `INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address, via)
-  SELECT ?1, ?2, users.id, ?3, ?4, ?4, ?5, ?6, ?8 FROM users WHERE lower(users.email_address) = lower(?7) AND ${CONNECTABLE}
-    AND users.email_verified_at IS NOT NULL AND users.role <> ${ADMINISTRATOR}
-    AND (SELECT count(*) FROM users AS same WHERE lower(same.email_address) = lower(?7)) = 1
-    AND NOT EXISTS (SELECT 1 FROM identities WHERE identities.user_id = users.id AND identities.issuer = ?1)
-  RETURNING user_id`;
+const LINK_VERIFIED_EMAIL = linkingByEmail(`users.email_verified_at IS NOT NULL AND users.role <> ${ADMINISTRATOR}`);
+
+/**
+ * The same for a code Ember emailed while Memberful is members only, when it's how everyone signs in:
+ * it links administrators too, whose password a code emailed to the same address resets anyway, and
+ * whoever `UNPROVEN_HOLDER` found, once their account is the address's owner's (`claimAccount`).
+ */
+const LINK_CODE_EMAIL = linkingByEmail(`(users.email_verified_at IS NOT NULL OR users.role = ${ADMINISTRATOR})`);
+
+/** Whoever has the address ?1, if an account at issuer ?2 can be linked by it (`linkableByEmail`), who never proved it theirs, unless they're an administrator. */
+const UNPROVEN_HOLDER = `SELECT users.id FROM users WHERE ${linkableByEmail("?1", "?2")} AND users.email_verified_at IS NULL AND users.role <> ${ADMINISTRATOR}`;
 
 /**
  * What keeps `LINK_VERIFIED_EMAIL` from linking an account at issuer ?2 to whoever has the address ?1,
@@ -5070,12 +5089,58 @@ export class WorkspaceStore {
    * Links `account`, at the single sign-on provider or the Memberful site, as `via` says, to whoever here
    * has `emailAddress`, which the provider says it verified, or a code Ember emailed proved the member's,
    * whatever its case, its membership read at `checkedAt`: only if one person does, who can have an
-   * account connected and isn't connected to another there. Answers whom it linked it to.
+   * account connected and isn't connected to another there, and who proved the address theirs too, or,
+   * when it's `byCodeAlone`, is an administrator. Answers whom it linked it to.
    */
-  async linkVerifiedEmail(account: LinkedAccount, via: "memberful" | "sso", emailAddress: string, checkedAt: number, now: string): Promise<UserId | null> {
+  async linkVerifiedEmail(account: LinkedAccount, via: "memberful" | "sso", emailAddress: string, checkedAt: number, now: string, byCodeAlone: boolean): Promise<UserId | null> {
     const { issuer, subject, name, emailAddress: shown } = account;
-    const [row] = await this.db.all<{ user_id: UserId }>(LINK_VERIFIED_EMAIL, issuer, subject, checkedAt, now, name, shown, emailAddress, via);
+    const link = byCodeAlone ? LINK_CODE_EMAIL : LINK_VERIFIED_EMAIL;
+    const [row] = await this.db.all<{ user_id: UserId }>(link, issuer, subject, checkedAt, now, name, shown, emailAddress, via);
     return row?.user_id ?? null;
+  }
+
+  /** Whoever has `emailAddress` without having proved it theirs, whom an account at `issuer` could be linked to by it, or null for nobody, or an administrator. */
+  async unprovenHolder(emailAddress: string, issuer: string): Promise<UserId | null> {
+    const [row] = await this.db.all<{ id: UserId }>(UNPROVEN_HOLDER, emailAddress, issuer);
+    return row?.id ?? null;
+  }
+
+  /**
+   * Makes the account of `userId`, who never proved its email address theirs, the address's owner's, who
+   * just has: marks the address verified at `now` and ends every way in that whoever typed it had, as
+   * they may have been someone else. That's its password, its sessions, whose sockets it queues closing
+   * with `code` in every room they're in, due at `dueAt`, the accounts elsewhere it's connected to, the
+   * sign-ins they made, or were making, to apps, and the AI apps connected as them, with their push
+   * subscriptions. What they scheduled in rooms waits for the owner to send it (`claimedSince`). Answers
+   * whether it queued any.
+   */
+  async claimAccount(userId: UserId, code: CloseCode, dueAt: number, now: string): Promise<boolean> {
+    const [queued] = await this.db.batch([
+      // Before their sessions go, which it finds their sockets by.
+      statement(QUEUE_PERSON_SESSION_REVOCATIONS, SESSION_TAG_PREFIX, code, dueAt, userId),
+      statement(`UPDATE users SET password_digest = NULL, email_verified_at = ?1, claimed_at = ?1, updated_at = ?1 WHERE id = ?2`, now, userId),
+      statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
+      statement(`DELETE FROM push_subscriptions WHERE user_id = ?`, userId),
+      statement(`DELETE FROM identities WHERE user_id = ?`, userId),
+      statement(`DELETE FROM pending_identities WHERE user_id = ?`, userId),
+      statement(`DELETE FROM memberful_connection_codes WHERE user_id = ?`, userId),
+      statement(`DELETE FROM password_resets WHERE user_id = ?`, userId),
+      statement(`DELETE FROM app_sign_ins WHERE user_id = ?`, userId),
+      statement(`DELETE FROM own_app_sign_ins WHERE user_id = ?`, userId),
+      statement(`DELETE FROM outside_spent_tokens WHERE connection_id IN (SELECT id FROM outside_connections WHERE user_id = ?)`, userId),
+      statement(`DELETE FROM outside_connections WHERE user_id = ?`, userId),
+    ]);
+    return queued!.length > 0;
+  }
+
+  /** Keeps that the account of `userId` became its address's owner's at `time` (`claimAccount`). */
+  async keepClaimedAt(userId: UserId, time: string): Promise<void> {
+    await this.db.run(`UPDATE users SET claimed_at = ? WHERE id = ?`, time, userId);
+  }
+
+  /** Whether the account of `userId` became its address's owner's at `time` or after it (`claimAccount`). */
+  async claimedSince(userId: UserId, time: string): Promise<boolean> {
+    return (await this.db.all(`SELECT 1 FROM users WHERE id = ? AND claimed_at >= ?`, userId, time)).length > 0;
   }
 
   /** The people with sessions a back-channel logout from `issuer` ends (`endLoggedOutSessions`), as it names them. */
@@ -5276,9 +5341,9 @@ export class WorkspaceStore {
     const [row] = await this.db.all<{ people: number; administrator: number; verified: number; connectable: number; connected: number }>(UNLINKABLE_EMAIL, emailAddress, issuer);
     if (!row || row.people === 0) return null;
     if (row.people > 1) return "several people have it";
-    if (row.administrator) return "an administrator has it";
     if (!row.connectable) return "its account can't have one connected";
     if (row.connected) return "its account is connected to another there";
+    if (row.administrator) return "an administrator has it";
     if (!row.verified) return "its account never proved it theirs";
     return "nothing kept it from linking";
   }
@@ -7013,6 +7078,11 @@ export class WorkspaceStore {
   /** Whether anyone but `userId`, whatever their status, has `username`. */
   async hasUsername(username: string, userId: UserId): Promise<boolean> {
     return (await this.db.all(`SELECT 1 FROM users WHERE username = ? AND id <> ?`, username, userId)).length > 0;
+  }
+
+  /** Gives `userId` `username`, recording when, unless they have one already. */
+  async giveUsername(userId: UserId, username: string, now: string): Promise<void> {
+    await this.db.run(`UPDATE users SET username = ?, updated_at = ? WHERE id = ? AND username IS NULL`, username, now, userId);
   }
 
   /**
