@@ -303,8 +303,17 @@ describe("Send what's due", () => {
     expect(await listed(ada)).toEqual([{ ...reply, sendAt }]);
   });
 
-  /** Has the account named `name` become its email address's owner's, as a code emailed there does (`Store.claimAccount`), leaving the tabs let in before open. */
-  const claim = (name: string) => workspaceSql("UPDATE users SET claimed_at = ? WHERE name = ?", new Date().toISOString(), name);
+  /**
+   * Has the account named `name` become its email address's owner's, as a code emailed there does
+   * (`Store.claimAccount`), leaving the tabs let in before open. Answers once the clock has moved on, as it
+   * has by the time the owner's browser hears that they're signed in: a tab let in at that very time counts
+   * as from before.
+   */
+  const claim = async (name: string) => {
+    const claimedAt = Date.now();
+    await workspaceSql("UPDATE users SET claimed_at = ? WHERE name = ?", new Date(claimedAt).toISOString(), name);
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(claimedAt), { interval: 1 });
+  };
 
   /** What `client` hears next that its person has scheduled, by its text, and why the room holds each. */
   const holding = async (client: Socket) => Object.fromEntries((await listed(client)).map(({ body, failure }) => [body, failure]));
