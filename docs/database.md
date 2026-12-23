@@ -822,7 +822,9 @@ Objects, D1 or speed call for something else.
   a Memberful member while Memberful is members only, which links whoever has the address. An account
   that never proved it becomes the member's alone then, `users.claimed_at` (workspace migration 0103)
   says when, and a room holds what was scheduled there from a tab let in before it, which
-  `scheduled_messages.authorized_at` (room migration 0104) says, for its writer to send.
+  `scheduled_messages.authorized_at` (room migration 0104) says, for its writer to send. Each of the
+  account's rooms has a `pending_revocations` row too, since the Workspace may have said just before
+  that a message come due, or one an AI app sent, was the account's, which the room then turns away.
   Workspace migration 0079 adds what Memberful lacks. `identities.refresh_token` keeps the refresh
   token each sign-in gave, sealed, and `refresh_due_at`, which an index serves, keeps when the
   Workspace's alarm next asks the provider with it, without a queue. Settling one checks that the

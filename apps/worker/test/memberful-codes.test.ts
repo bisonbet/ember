@@ -17,6 +17,7 @@ import {
   PASSWORD_RESET_CODE_WRONG,
   PASSWORD_RESETS_LIMITED,
   PASSWORD_RESETS_PER_NETWORK,
+  SCHEDULED_BEFORE_YOURS,
   SIGN_IN_LIMITED,
   TURNSTILE_FAILED,
   type AccountSettings,
@@ -25,12 +26,13 @@ import {
   type MemberfulCodeSignedIn,
   type NewWorkspace,
   type ProfileAnswer,
+  type RoomId,
 } from "@ember/protocol";
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Env } from "../src/env";
-import type { Workspace } from "../src/workspace";
-import { api, apiWith, cookieOf, countAddressesToEmail, freshDeploy, pbkdf2Digest, shown, signIn, withWorkspaceEnv, workspaceSql, workspaceStub, type Session } from "./support";
+import { Workspace, type OutsideSender } from "../src/workspace";
+import { api, apiWith, connect, cookieOf, countAddressesToEmail, createRoom, freshDeploy, holdingAnswers, pbkdf2Digest, roomSql, roomStub, shown, signIn, withWorkspaceEnv, workspaceSql, workspaceStub, type Session } from "./support";
 
 const ada = { name: "Ada Lovelace", emailAddress: "ada@example.com", password: "analytical engine" };
 
@@ -845,6 +847,52 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
         // The next code ends nothing.
         expect((await signedInAs(await signInWith("katherine@example.com", await codeFor("katherine@example.com")))).id).toBe(typedFirst.user.id);
         expect((await signedInAs(response)).id).toBe(typedFirst.user.id);
+      });
+
+      describe("as what whoever typed the address had on its way to a room gets there once the code has signed its owner in", () => {
+        /** Has someone join with Katherine's address before Memberful is members only, answering their session, a room they're in, and the code Ember emails the address once it is. */
+        async function typedFirst(): Promise<{ before: Session; room: RoomId; code: string }> {
+          const administrator = await setUp({ memberful: false });
+          const before = await joinWithLink();
+          const { id: room } = await createRoom("Launch", { as: administrator });
+          await change(administrator, { settings: { memberfulJoin: true, memberfulSignIn: true } });
+          fakeMemberful();
+          return { before, room, code: await codeFor("katherine@example.com") };
+        }
+
+        const said = async (room: RoomId) => ((await roomSql(room, "SELECT body FROM messages WHERE room_id = ? AND joined = 0", room)) as Array<{ body: string }>).map(({ body }) => body);
+
+        it.each([
+          ["signed in", false],
+          ["signed out", true],
+        ])("holds a message they'd scheduled, for the owner to send, when it came due with them %s", async (_, signedOut) => {
+          const { before, room, code } = await typedFirst();
+          const tab = await connect(room, before);
+          tab.send({ type: "message.schedule", clientMessageId: crypto.randomUUID(), body: "<p>Not hers</p>", sendAt: new Date(Date.now() + 60_000).toISOString() });
+          await tab.next("scheduled");
+          if (signedOut) expect((await api("/api/session", { method: "DELETE", headers: as(before) })).status).toBe(204);
+          await roomSql(room, "UPDATE scheduled_messages SET send_at = ? WHERE room_id = ?", new Date(Date.now() - 1000).toISOString(), room);
+
+          const asked = holdingAnswers(Workspace.prototype, "scheduledWriter");
+          const ringing = runDurableObjectAlarm(roomStub(room));
+          await asked.reached();
+          expect((await signInWith("katherine@example.com", code)).status).toBe(201);
+          asked.go();
+          expect(await ringing).toBe(true);
+
+          expect(await said(room)).toEqual([]);
+          await vi.waitFor(async () => expect(await roomSql(room, "SELECT body, failure FROM scheduled_messages WHERE room_id = ?", room)).toEqual([{ body: "<p>Not hers</p>", failure: SCHEDULED_BEFORE_YOURS }]));
+        });
+
+        it("turns away a message from an AI app they'd connected", async () => {
+          const { before, room, code } = await typedFirst();
+          await connectApps(before.user.id);
+          const sender = (await workspaceStub().outsideSender({ connectionId: before.user.id, userId: before.user.id, scopes: ["read", "write"] }, room)) as OutsideSender;
+          expect(sender.user.name).toBe(katherine.fullName);
+          expect((await signInWith("katherine@example.com", code)).status).toBe(201);
+          expect(await roomStub(room).createOutsideMessage(room, sender, "<p>Not hers</p>")).toBeNull();
+          expect(await said(room)).toEqual([]);
+        });
       });
 
       it("leaves an account as it is when the code can't sign in as it: without an active membership, with the address someone else's in another case, or connected to another member", async () => {

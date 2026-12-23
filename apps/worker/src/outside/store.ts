@@ -225,6 +225,11 @@ export class OutsideStore {
     return row ? connection(row) : null;
   }
 
+  /** Whether the connection `id` is there still, as it was when its app's token was checked. */
+  async isConnected(id: string): Promise<boolean> {
+    return (await this.db.all(`SELECT 1 FROM outside_connections WHERE id = ?`, id)).length > 0;
+  }
+
   /** Records that the app of the connection `id` asked Ember something at `now`. */
   async touch(id: string, now: string): Promise<void> {
     await this.db.batch([statement(`UPDATE outside_connections SET used_at = ? WHERE id = ?`, now, id)]);

@@ -10,6 +10,7 @@ import {
   type OutsideAnswered,
   type OutsideAsk,
   type OutsideAsked,
+  type OutsideConnection,
   type YourOutsideAi,
 } from "@ember/protocol/outside";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,7 +19,7 @@ import { ChatRoom } from "../src/chat-room";
 import { toBase64url } from "../src/encoding";
 import { MAX_SHOWN_LENGTH, MESSAGES_FOUND, SENDING_TOO_FAST, TOO_MUCH_MARKDOWN } from "../src/outside/tools";
 import { SearchIndex } from "../src/search-index";
-import { MAX_OUTSIDE_CLIENTS, OUTSIDE_SENDS_PER_MINUTE } from "../src/workspace";
+import { MAX_OUTSIDE_CLIENTS, OUTSIDE_SENDS_PER_MINUTE, Workspace } from "../src/workspace";
 import { api, connect, cookieOf, createRoom, direct, freshDeploy, holding, origin, post, roomSql, settle, shown, signIn, upload, workspaceSql, type Session, type Socket } from "./support";
 
 // Outside AI: an AI app connects to Ember over the Model Context Protocol, at `/mcp`, and signs in
@@ -1090,6 +1091,23 @@ describe("Where a connected AI app reaches", () => {
     const [refused] = await Promise.all(sends);
     expect(refused).toBe(NO_ROOM);
     expect(await textsIn(launch)).toEqual(["See you on Friday"]);
+  });
+
+  it("is no room once it's disconnected, for what it had begun to ask as well", async () => {
+    const { member, general, token } = await reaching();
+    const [{ id }] = (await yours(member))! as [OutsideConnection];
+    // Each is held as it begins, past the check of the app's token, while Grace disconnects it.
+    const sending = holding(Workspace.prototype, "outsideSender");
+    const sent = refusal(token, "send_message", { room_id: general, text: "Is anyone in?" });
+    await sending.reached();
+    const listing = holding(Workspace.prototype, "outsideRooms");
+    const reading = holding(Workspace.prototype, "outsideReadable");
+    const [listed, read] = [roomsFor(token), refusal(token, "read_room", { room_id: general })];
+    await Promise.all([listing.reached(), reading.reached()]);
+    expect((await api(`/api/users/me/outside/${id}`, { method: "DELETE", headers: as(member) })).status).toBe(200);
+    for (const held of [sending, listing, reading]) held.go();
+    expect(await Promise.all([sent, listed, read])).toEqual([NO_ROOM, [], NO_ROOM]);
+    expect(await textsIn(general)).toEqual(["A kumquat for everyone"]);
   });
 
   it("asks to read too when an app asks for its person's direct messages and private rooms alone, and gives reading alone unless they're ticked", async () => {

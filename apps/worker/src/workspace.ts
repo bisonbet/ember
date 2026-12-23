@@ -187,7 +187,7 @@ import { webPush } from "./push/keys";
 import { reportPayload } from "./push/payload";
 import { AddressLimit, FixedWindowLimit } from "./rate-limit";
 import { urlOf } from "./request-url";
-import { OPEN_ROOMS_ONLY, sessionTag } from "./revocations";
+import { claimTag, OPEN_ROOMS_ONLY, sessionTag } from "./revocations";
 import type { HangChange, RoomEvent } from "./room-log";
 import { searchIndex } from "./search-index";
 import type { RoomReaders } from "./search-words";
@@ -319,8 +319,8 @@ export interface OutsideAccess {
   resource: string | null;
 }
 
-/** As whom an AI app acts, and what it's allowed, which say which rooms it reaches. */
-export type OutsideReach = Pick<OutsideAccess, "userId" | "scopes">;
+/** By which connection an AI app acts, as whom, and what it's allowed, which say which rooms it reaches: none once the connection has ended. */
+export type OutsideReach = Pick<OutsideAccess, "connectionId" | "userId" | "scopes">;
 
 /** The person an AI app sends a message as, in a room they're in, as the room keeps who wrote it. */
 export interface OutsideSender {
@@ -656,10 +656,10 @@ const reaches = (scopes: readonly OutsideScope[], kind: RoomKind | null) => !isP
 
 /**
  * The tags of what an AI app connected as `userId` with `scopes` sends to a room, a revocation of which
- * there turns it away: its person's, and, unless it reaches private rooms, the room's being made private
- * (`OPEN_ROOMS_ONLY`).
+ * there turns it away: its person's, their account's having become its address's owner's (`claimTag`),
+ * and, unless it reaches private rooms, the room's being made private (`OPEN_ROOMS_ONLY`).
  */
-const outsideTagsOf = (userId: UserId, scopes: readonly OutsideScope[]) => (scopes.includes("private") ? [userId] : [userId, OPEN_ROOMS_ONLY]);
+const outsideTagsOf = (userId: UserId, scopes: readonly OutsideScope[]) => [userId, claimTag(userId), ...(scopes.includes("private") ? [] : [OPEN_ROOMS_ONLY])];
 
 /** The levels someone who `picked` them has of @ember's dials, where each starts for one they haven't picked, no higher than `most`. */
 const levelsOf = (picked: AssistantPicks | null, most: AnswerLevels): AnswerLevels =>
@@ -2056,30 +2056,38 @@ export class Workspace extends DurableObject<Env> {
     return (await this.outside.connectionsOf(person.user.id, new Date().toISOString())).map(shownConnection);
   }
 
-  /** The rooms an AI app connected as `userId` with `scopes` lists: those they're in that it reaches (`reaches`). */
-  async outsideRooms({ userId, scopes }: OutsideReach): Promise<SidebarRoom[]> {
-    return (await this.store.roomsFor(userId)).rooms.filter(({ kind }) => reaches(scopes, kind));
+  /** The rooms an AI app connected as `userId` with `scopes` lists: those they're in that it reaches (`reaches`), while it's connected still. */
+  async outsideRooms({ connectionId, userId, scopes }: OutsideReach): Promise<SidebarRoom[]> {
+    const [connected, { rooms }] = await Promise.all([this.outside.isConnected(connectionId), this.store.roomsFor(userId)]);
+    return connected ? rooms.filter(({ kind }) => reaches(scopes, kind)) : [];
   }
 
   /**
    * The rooms an AI app connected as `userId` with `scopes` may read and search: those it reaches
-   * (`reaches`) of the rooms they're in, the ones they've hidden too, as their own search has them.
+   * (`reaches`) of the rooms they're in, the ones they've hidden too, as their own search has them, while
+   * it's connected still.
    */
-  async outsideReadable({ userId, scopes }: OutsideReach): Promise<Room[]> {
-    return (await this.store.searcherOf(userId, null)).rooms.filter(({ kind }) => reaches(scopes, kind));
+  async outsideReadable({ connectionId, userId, scopes }: OutsideReach): Promise<Room[]> {
+    const [connected, { rooms }] = await Promise.all([this.outside.isConnected(connectionId), this.store.searcherOf(userId, null)]);
+    return connected ? rooms.filter(({ kind }) => reaches(scopes, kind)) : [];
   }
 
   /**
    * The person `userId` as an AI app connected as them with `scopes` sends a message to room `roomId`,
    * with what the room turns it away for and when this checked, as a room's socket has them: null unless
-   * they're in the room and it's one the app reaches (`reaches`), or "limited" once their apps have sent
-   * as many in a minute as they may.
+   * the app is connected still, they're in the room and it's one the app reaches (`reaches`), or "limited"
+   * once their apps have sent as many in a minute as they may.
    */
-  async outsideSender({ userId, scopes }: OutsideReach, roomId: RoomId): Promise<OutsideSender | "limited" | null> {
+  async outsideSender({ connectionId, userId, scopes }: OutsideReach, roomId: RoomId): Promise<OutsideSender | "limited" | null> {
     // Before anything is read, as `roomAccess` takes it.
     const authorizedAt = Date.now();
-    const [[user], { member }, kind] = await Promise.all([this.store.peopleWithIds([userId]), this.store.roomAccess(roomId, userId, null), this.store.roomKind(roomId)]);
-    if (!user || !member || !reaches(scopes, kind)) return null;
+    const [connected, [user], { member }, kind] = await Promise.all([
+      this.outside.isConnected(connectionId),
+      this.store.peopleWithIds([userId]),
+      this.store.roomAccess(roomId, userId, null),
+      this.store.roomKind(roomId),
+    ]);
+    if (!connected || !user || !member || !reaches(scopes, kind)) return null;
     return this.outsideSends.attempt(userId) ? { user, tags: outsideTagsOf(userId, scopes), authorizedAt } : "limited";
   }
 

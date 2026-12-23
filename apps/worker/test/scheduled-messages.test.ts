@@ -1,4 +1,5 @@
 import {
+  CloseCode,
   MAX_SCHEDULED_MESSAGES,
   SCHEDULE_AHEAD_MS,
   SCHEDULE_TIME_REFUSED,
@@ -14,7 +15,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EMPTY, MESSAGE_GONE, type ChatRoom } from "../src/chat-room";
 import type { Env } from "../src/env";
-import { AUTHORIZATION_TTL_MS } from "../src/revocations";
+import { AUTHORIZATION_TTL_MS, claimTag } from "../src/revocations";
 import { SCHEDULED_SENT_AT_ONCE, type ScheduledMessages } from "../src/scheduled-messages";
 import { api, connect, createRoom, freshDeploy, freshRoom, post, reconnect, roomSql, roomStub, settle, signIn, workspaceSql, type Socket } from "./support";
 
@@ -384,6 +385,30 @@ describe("Send what's due", () => {
     await runDurableObjectAlarm(roomStub(room));
     expect((await created(owner, scheduled.clientMessageId)).body).toBe("<p>Mine after all</p>");
     expect(said).toEqual(["claimed since", expect.objectContaining({ name: "Ada" })]);
+    expect(await kept(room)).toEqual([]);
+    await restore();
+  });
+
+  it("asks about the owner's own message again when the room hears only meanwhile that the account became theirs, and sends it", async () => {
+    const room = await freshRoom("heard-late");
+    const before = await connect(room, "Ada");
+    await claim("Ada");
+    const owner = await connect(room, before.session);
+    const scheduled = await schedule(owner, "<p>Mine</p>");
+    const inRoom = await runInDurableObject(roomStub(room), (instance: ChatRoom) => instance);
+    const said: unknown[] = [];
+    // As when the room couldn't be reached as the owner signed in, so the Workspace's alarm tells it later.
+    const restore = await answeringWhoIsIn(room, async (asIs) => {
+      const word = await asIs();
+      if (said.push(word) === 1) await inRoom.revoke(room, [{ tag: claimTag(owner.me.id), code: CloseCode.Reconnect }], Date.now());
+      return word;
+    });
+
+    await comeDue(room);
+    expect(await runDurableObjectAlarm(roomStub(room))).toBe(true);
+    await runDurableObjectAlarm(roomStub(room));
+    expect((await created(owner, scheduled.clientMessageId)).body).toBe("<p>Mine</p>");
+    expect(said.length).toBeGreaterThan(1);
     expect(await kept(room)).toEqual([]);
     await restore();
   });

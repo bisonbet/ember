@@ -85,7 +85,7 @@ import { SPECIAL_MENTIONS, type SpecialMention } from "@ember/richtext";
 import { statement, type Db, type Statement } from "./db";
 import type { StoredPicture } from "./files/pictures";
 import { INVITATION_TTL_SECONDS, invitationPayload, messagePayload, type PushPayload } from "./push/payload";
-import { ADDRESS_TAG_PREFIX, EVERYONE, OPEN_ROOMS_ONLY, SESSION_TAG_PREFIX, taggedAddress, type Revocation } from "./revocations";
+import { ADDRESS_TAG_PREFIX, CLAIM_TAG_PREFIX, EVERYONE, OPEN_ROOMS_ONLY, SESSION_TAG_PREFIX, taggedAddress, type Revocation } from "./revocations";
 import type { HangChange, PushedMessage, RoomEvent } from "./room-log";
 import { readersOf, type RoomReaders } from "./search-words";
 
@@ -2700,6 +2700,13 @@ const QUEUE_OTHER_SESSION_REVOCATIONS = `INSERT INTO pending_revocations (room_i
   SELECT memberships.room_id, ? || sessions.id, ?, ? FROM sessions JOIN memberships ON memberships.user_id = sessions.user_id
   WHERE sessions.user_id = ? AND sessions.id <> ? RETURNING id`;
 
+/**
+ * Queues turning away, in every room someone's in, what the Workspace let through as them before their
+ * account became its address's owner's (`claimTag`), answering a row for each room.
+ */
+const QUEUE_CLAIM_REVOCATIONS = `INSERT INTO pending_revocations (room_id, tag, code, due_at)
+  SELECT room_id, ? || user_id, ?, ? FROM memberships WHERE user_id = ? RETURNING id`;
+
 /** Revocations due by a time, those due longest first, up to a number of them. */
 export const DUE_REVOCATIONS = `SELECT id, room_id AS roomId, tag, code FROM pending_revocations WHERE due_at <= ? ORDER BY due_at, id LIMIT ?`;
 
@@ -5111,11 +5118,14 @@ export class WorkspaceStore {
    * they may have been someone else. That's its password, its sessions, whose sockets it queues closing
    * with `code` in every room they're in, due at `dueAt`, the accounts elsewhere it's connected to, the
    * sign-ins they made, or were making, to apps, and the AI apps connected as them, with their push
-   * subscriptions. What they scheduled in rooms waits for the owner to send it (`claimedSince`). Answers
+   * subscriptions. What they scheduled in rooms waits for the owner to send it (`claimedSince`), and it
+   * queues having each room turn away what was let through as them before (`claimTag`) too. Answers
    * whether it queued any.
    */
   async claimAccount(userId: UserId, code: CloseCode, dueAt: number, now: string): Promise<boolean> {
     const [queued] = await this.db.batch([
+      // In every room they're in, so there's one wherever there's a socket to close.
+      statement(QUEUE_CLAIM_REVOCATIONS, CLAIM_TAG_PREFIX, code, dueAt, userId),
       // Before their sessions go, which it finds their sockets by.
       statement(QUEUE_PERSON_SESSION_REVOCATIONS, SESSION_TAG_PREFIX, code, dueAt, userId),
       statement(`UPDATE users SET password_digest = NULL, email_verified_at = ?1, claimed_at = ?1, updated_at = ?1 WHERE id = ?2`, now, userId),
