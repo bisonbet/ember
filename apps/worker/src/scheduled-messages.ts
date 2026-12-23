@@ -7,10 +7,10 @@ import type { Db } from "./db";
 /** The most due messages the alarm sends at once. It comes back at once for any more. */
 export const SCHEDULED_SENT_AT_ONCE = 10;
 
-/** A scheduled message as the room keeps it: with whose it is, and when they last scheduled it. */
+/** A scheduled message as the room keeps it: with whose it is, and when the Workspace let in the tab it was last scheduled, edited or moved from. */
 export interface KeptScheduled extends ScheduledMessage {
   creatorId: UserId;
-  scheduledAt: string;
+  authorizedAt: string;
 }
 
 interface Row {
@@ -22,10 +22,10 @@ interface Row {
   also_send: number;
   send_at: string;
   failure: string | null;
-  created_at: string;
+  authorized_at: string;
 }
 
-const COLUMNS = `id, creator_id, client_message_id, body, parent_id, also_send, send_at, failure, created_at`;
+const COLUMNS = `id, creator_id, client_message_id, body, parent_id, also_send, send_at, failure, coalesce(authorized_at, created_at) AS authorized_at`;
 
 const keptOf = (row: Row): KeptScheduled => ({
   id: row.id,
@@ -33,13 +33,13 @@ const keptOf = (row: Row): KeptScheduled => ({
   clientMessageId: row.client_message_id,
   body: row.body,
   sendAt: row.send_at,
-  scheduledAt: row.created_at,
+  authorizedAt: row.authorized_at,
   ...(row.parent_id !== null && { parentId: row.parent_id, alsoSend: row.also_send === 1 }),
   ...(row.failure !== null && { failure: row.failure }),
 });
 
 /** `kept` as its writer hears of it. */
-export function listed({ creatorId: _, scheduledAt: _at, ...message }: KeptScheduled): ScheduledMessage {
+export function listed({ creatorId: _, authorizedAt: _at, ...message }: KeptScheduled): ScheduledMessage {
   return message;
 }
 
@@ -61,10 +61,10 @@ export class ScheduledMessages {
     return row ? keptOf(row) : null;
   }
 
-  /** Keeps `message`. */
-  async keep(message: KeptScheduled): Promise<void> {
+  /** Keeps `message`, scheduled at `now`. */
+  async keep(message: KeptScheduled, now: string): Promise<void> {
     await this.db.run(
-      `INSERT INTO scheduled_messages (room_id, id, creator_id, client_message_id, body, parent_id, also_send, send_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO scheduled_messages (room_id, id, creator_id, client_message_id, body, parent_id, also_send, send_at, authorized_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       this.roomId,
       message.id,
       message.creatorId,
@@ -73,18 +73,19 @@ export class ScheduledMessages {
       message.parentId ?? null,
       message.alsoSend ? 1 : 0,
       message.sendAt,
-      message.scheduledAt,
+      message.authorizedAt,
+      now,
     );
   }
 
-  /** Gives the scheduled message `id` the body `body`, as the room keeps one, keeping its time. */
-  async edit(id: string, body: string): Promise<void> {
-    await this.db.run(`UPDATE scheduled_messages SET body = ? WHERE room_id = ? AND id = ?`, body, this.roomId, id);
+  /** Gives the scheduled message `id` the body `body`, as the room keeps one, keeping its time, from a tab let in at `authorizedAt`. */
+  async edit(id: string, body: string, authorizedAt: string): Promise<void> {
+    await this.db.run(`UPDATE scheduled_messages SET body = ?, authorized_at = ? WHERE room_id = ? AND id = ?`, body, authorizedAt, this.roomId, id);
   }
 
-  /** Moves the scheduled message `id` to `sendAt`, as its writer schedules it again at `now`, to be sent then, whatever stopped it before. */
-  async move(id: string, sendAt: string, now: string): Promise<void> {
-    await this.db.run(`UPDATE scheduled_messages SET send_at = ?, created_at = ?, failure = NULL WHERE room_id = ? AND id = ?`, sendAt, now, this.roomId, id);
+  /** Moves the scheduled message `id` to `sendAt`, to be sent then, whatever stopped it before, from a tab let in at `authorizedAt`. */
+  async move(id: string, sendAt: string, authorizedAt: string): Promise<void> {
+    await this.db.run(`UPDATE scheduled_messages SET send_at = ?, authorized_at = ?, failure = NULL WHERE room_id = ? AND id = ?`, sendAt, authorizedAt, this.roomId, id);
   }
 
   /** Keeps the scheduled message `id` from being sent, saying why it couldn't be. */

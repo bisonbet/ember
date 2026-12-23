@@ -3938,6 +3938,8 @@ export class Workspace extends DurableObject<Env> {
    */
   private async claimAccount(userId: UserId): Promise<void> {
     await this.endingSessionsOf(userId, (dueAt, now) => this.store.claimAccount(userId, CloseCode.Reconnect, dueAt, now));
+    // Read after its sessions ended, so it's later than any check that let one of them into a room.
+    await this.store.keepClaimedAt(userId, new Date().toISOString());
   }
 
   /**
@@ -6024,12 +6026,13 @@ export class Workspace extends DurableObject<Env> {
   /**
    * `writerId` as they're named now, while they're in room `roomId`, for a message they scheduled there,
    * which the room sends as theirs only then: null once they've left it, been removed from it, or can't
-   * sign in to Ember, and "claimed since" when their account became theirs alone after `scheduledAt`, when
-   * they scheduled it (`claimAccount`), if the room says, as one from before a deployment doesn't.
+   * sign in to Ember, and "claimed since" when their account became theirs alone (`claimAccount`) after
+   * `authorizedAt`, when the tab they scheduled it from was let in (`roomAccess`), if the room says, as one
+   * from before a deployment doesn't.
    */
-  async scheduledWriter(roomId: RoomId, writerId: UserId, scheduledAt?: string): Promise<User | "claimed since" | null> {
+  async scheduledWriter(roomId: RoomId, writerId: UserId, authorizedAt?: string): Promise<User | "claimed since" | null> {
     const writer = (await this.store.roomMember(roomId, writerId))?.member ?? null;
-    return writer && scheduledAt !== undefined && (await this.store.claimedSince(writerId, scheduledAt)) ? "claimed since" : writer;
+    return writer && authorizedAt !== undefined && (await this.store.claimedSince(writerId, authorizedAt)) ? "claimed since" : writer;
   }
 
   /** Whether `agentId` is one tools are picked for: @ember, whether or not it has answered yet, or an agent. */

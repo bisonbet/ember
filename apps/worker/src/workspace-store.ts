@@ -5133,6 +5133,11 @@ export class WorkspaceStore {
     return queued!.length > 0;
   }
 
+  /** Keeps that the account of `userId` became its address's owner's at `time` (`claimAccount`). */
+  async keepClaimedAt(userId: UserId, time: string): Promise<void> {
+    await this.db.run(`UPDATE users SET claimed_at = ? WHERE id = ?`, time, userId);
+  }
+
   /** Whether the account of `userId` became its address's owner's at `time` or after it (`claimAccount`). */
   async claimedSince(userId: UserId, time: string): Promise<boolean> {
     return (await this.db.all(`SELECT 1 FROM users WHERE id = ? AND claimed_at >= ?`, userId, time)).length > 0;
