@@ -126,8 +126,8 @@ export function SignInPage({ workspace, onSignedIn }: { workspace: SignedOutWork
   // What the card asks for in place of a password while Memberful or single sign-on is the only way in: a code, while Memberful alone is and Ember emails them.
   const away: Way = membersOnly && !ssoOnly && codes ? "code" : "elsewhere";
   const [arrival] = useState(problemOnArrival);
-  // While the card asks for a code in place of a password, a code connects the Memberful account whose email address is someone's here.
-  const codeConnects = arrival?.taken === "memberful" && away === "code";
+  // While Memberful is members only and Ember emails codes, one connects the Memberful account whose email address is someone's here, single sign-on being the only other way in or not.
+  const codeConnects = arrival?.taken === "memberful" && membersOnly && codes;
   const [addressOnArrival] = useState(() => new URLSearchParams(location.search).get("email_address") ?? "");
   /** What the card said as it asked for the password that connects Memberful, if the browser loaded it again since. */
   const [match] = useState(() => (arrival ? null : memberfulMatchOnArrival()));
