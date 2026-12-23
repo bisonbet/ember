@@ -817,6 +817,8 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
     // Uncontrolled, as the password's field is, so custom CSS can't read it.
     expect(codeField()).not.toHaveAttribute("value");
     expect(loadPage).not.toHaveBeenCalled();
+    // Until the page goes on, the code, which works once, isn't sent again.
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeDisabled();
   });
 
   it("sends someone new on to the welcome page, to come back to the page this tab was sent from", async () => {
