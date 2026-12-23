@@ -187,7 +187,7 @@ import { webPush } from "./push/keys";
 import { reportPayload } from "./push/payload";
 import { AddressLimit, FixedWindowLimit } from "./rate-limit";
 import { urlOf } from "./request-url";
-import { claimTag, OPEN_ROOMS_ONLY, sessionTag } from "./revocations";
+import { claimTag, connectionTag, EVERY_CONNECTION, OPEN_ROOMS_ONLY, sessionTag } from "./revocations";
 import type { HangChange, RoomEvent } from "./room-log";
 import { searchIndex } from "./search-index";
 import type { RoomReaders } from "./search-words";
@@ -657,9 +657,16 @@ const reaches = (scopes: readonly OutsideScope[], kind: RoomKind | null) => !isP
 /**
  * The tags of what an AI app connected as `userId` with `scopes` sends to a room, a revocation of which
  * there turns it away: its person's, their account's having become its address's owner's (`claimTag`),
+ * its connection's having ended, by itself (`connectionTag`) or with every other (`EVERY_CONNECTION`),
  * and, unless it reaches private rooms, the room's being made private (`OPEN_ROOMS_ONLY`).
  */
-const outsideTagsOf = (userId: UserId, scopes: readonly OutsideScope[]) => [userId, claimTag(userId), ...(scopes.includes("private") ? [] : [OPEN_ROOMS_ONLY])];
+const outsideTagsOf = ({ connectionId, userId, scopes }: OutsideReach) => [
+  userId,
+  claimTag(userId),
+  connectionTag(connectionId),
+  EVERY_CONNECTION,
+  ...(scopes.includes("private") ? [] : [OPEN_ROOMS_ONLY]),
+];
 
 /** The levels someone who `picked` them has of @ember's dials, where each starts for one they haven't picked, no higher than `most`. */
 const levelsOf = (picked: AssistantPicks | null, most: AnswerLevels): AnswerLevels =>
@@ -1911,10 +1918,31 @@ export class Workspace extends DurableObject<Env> {
    * and forgets every app that registered, so turning it on again starts afresh.
    */
   async changeOutsideAi(credentials: Credentials, on: boolean): Promise<OutsideAiSettings | "forbidden" | null> {
-    return this.administerAccount(credentials, async (account) => {
-      if (account.outsideAi !== on) await this.saveAccount({ ...account, outsideAi: on }, (now) => this.outside.turn(on, now));
-      return { on };
-    });
+    return this.afterQueuing(() =>
+      this.administerAccount(credentials, async (account) => {
+        if (account.outsideAi !== on) {
+          await this.saveAccount({ ...account, outsideAi: on }, (now) => this.endingConnections((dueAt) => this.outside.turn(on, now, dueAt)));
+        }
+        return { on };
+      }),
+    );
+  }
+
+  /**
+   * Makes `change`, which ends connections of AI apps, queuing having rooms turn away what those apps
+   * were let send there, due at the time it's given, and answers whether it queued any. The rooms hear
+   * of it before whatever this is part of answers (`afterQueuing`), as they do of a session's end: until
+   * then, a message the Workspace let through before may still be on its way there.
+   */
+  private async endingConnections(change: (dueAt: number) => Promise<boolean>): Promise<void> {
+    const now = Date.now();
+    // As when signing out, until the database says it queued nothing.
+    let queued = true;
+    try {
+      queued = await change(now);
+    } finally {
+      if (queued) await this.revocationsQueued(now);
+    }
   }
 
   /**
@@ -1985,11 +2013,11 @@ export class Workspace extends DurableObject<Env> {
     next: NextOutsideTokens,
   ): Promise<{ scope: string } | "off" | null> {
     if (!(await this.outsideAi())) return "off";
-    return this.oneAtATime(async () => {
+    return this.closingSockets(async () => {
       const connection = await this.outside.byCode(codeDigest);
       if (!connection || connection.clientId !== proof.clientId) return null;
       if (connection.exchanged) {
-        await this.outside.forget(connection.id);
+        await this.endingConnections((dueAt) => this.outside.forget(connection.id, dueAt));
         return null;
       }
       if (proof.redirectUri !== null && proof.redirectUri !== connection.redirectUri) return null;
@@ -2010,11 +2038,12 @@ export class Workspace extends DurableObject<Env> {
    */
   async refreshOutside(refreshDigest: string, clientId: string, next: NextOutsideTokens): Promise<{ scope: string } | "off" | null> {
     if (!(await this.outsideAi())) return "off";
-    return this.oneAtATime(async () => {
+    return this.closingSockets(async () => {
       const now = Date.now();
       const connection = await this.outside.byRefresh(refreshDigest);
       if (!connection) {
-        await this.outside.forgetSpent(refreshDigest, new Date(now).toISOString());
+        const copied = await this.outside.spentBy(refreshDigest, new Date(now).toISOString());
+        if (copied !== null) await this.endingConnections((dueAt) => this.outside.forget(copied, dueAt));
         return null;
       }
       if (connection.clientId !== clientId || connection.refreshExpiresAt === null || connection.refreshExpiresAt <= new Date(now).toISOString()) return null;
@@ -2025,7 +2054,10 @@ export class Workspace extends DurableObject<Env> {
 
   /** Ends the connection of the AI app `clientId` one of whose tokens has the digest `tokenDigest`, if there is one, as the app asks when it's disconnected there. */
   async revokeOutside(tokenDigest: string, clientId: string): Promise<void> {
-    await this.outside.forgetByToken(tokenDigest, clientId);
+    await this.closingSockets(async () => {
+      const id = await this.outside.withToken(tokenDigest, clientId);
+      if (id !== null) await this.endingConnections((dueAt) => this.outside.forget(id, dueAt));
+    });
   }
 
   /**
@@ -2052,14 +2084,17 @@ export class Workspace extends DurableObject<Env> {
   async disconnectOutside(credentials: Credentials, id: string): Promise<OutsideConnection[] | "not found" | "off" | "forbidden" | null> {
     const person = await this.outsidePerson(credentials);
     if (!person || typeof person === "string") return person;
-    if (!(await this.outside.disconnect(person.user.id, id))) return "not found";
-    return (await this.outside.connectionsOf(person.user.id, new Date().toISOString())).map(shownConnection);
+    return this.closingSockets(async () => {
+      if ((await this.outside.byId(id))?.userId !== person.user.id) return "not found";
+      await this.endingConnections((dueAt) => this.outside.forget(id, dueAt));
+      return (await this.outside.connectionsOf(person.user.id, new Date().toISOString())).map(shownConnection);
+    });
   }
 
   /** The rooms an AI app connected as `userId` with `scopes` lists: those they're in that it reaches (`reaches`), while it's connected still. */
   async outsideRooms({ connectionId, userId, scopes }: OutsideReach): Promise<SidebarRoom[]> {
-    const [connected, { rooms }] = await Promise.all([this.outside.isConnected(connectionId), this.store.roomsFor(userId)]);
-    return connected ? rooms.filter(({ kind }) => reaches(scopes, kind)) : [];
+    const [connection, { rooms }] = await Promise.all([this.outside.byId(connectionId), this.store.roomsFor(userId)]);
+    return connection ? rooms.filter(({ kind }) => reaches(scopes, kind)) : [];
   }
 
   /**
@@ -2068,8 +2103,8 @@ export class Workspace extends DurableObject<Env> {
    * it's connected still.
    */
   async outsideReadable({ connectionId, userId, scopes }: OutsideReach): Promise<Room[]> {
-    const [connected, { rooms }] = await Promise.all([this.outside.isConnected(connectionId), this.store.searcherOf(userId, null)]);
-    return connected ? rooms.filter(({ kind }) => reaches(scopes, kind)) : [];
+    const [connection, { rooms }] = await Promise.all([this.outside.byId(connectionId), this.store.searcherOf(userId, null)]);
+    return connection ? rooms.filter(({ kind }) => reaches(scopes, kind)) : [];
   }
 
   /**
@@ -2081,14 +2116,14 @@ export class Workspace extends DurableObject<Env> {
   async outsideSender({ connectionId, userId, scopes }: OutsideReach, roomId: RoomId): Promise<OutsideSender | "limited" | null> {
     // Before anything is read, as `roomAccess` takes it.
     const authorizedAt = Date.now();
-    const [connected, [user], { member }, kind] = await Promise.all([
-      this.outside.isConnected(connectionId),
+    const [connection, [user], { member }, kind] = await Promise.all([
+      this.outside.byId(connectionId),
       this.store.peopleWithIds([userId]),
       this.store.roomAccess(roomId, userId, null),
       this.store.roomKind(roomId),
     ]);
-    if (!connected || !user || !member || !reaches(scopes, kind)) return null;
-    return this.outsideSends.attempt(userId) ? { user, tags: outsideTagsOf(userId, scopes), authorizedAt } : "limited";
+    if (!connection || !user || !member || !reaches(scopes, kind)) return null;
+    return this.outsideSends.attempt(userId) ? { user, tags: outsideTagsOf({ connectionId, userId, scopes }), authorizedAt } : "limited";
   }
 
   /**

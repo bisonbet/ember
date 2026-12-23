@@ -7,7 +7,11 @@ import { statement, type Db } from "./db";
 
 /** The sockets one revocation closes in a room, and what it closes them with. */
 export interface Revocation {
-  /** A person's id, for all their sockets, `sessionTag(id)` for one session's, `addressTag(ip)` for those from an IP address, `EVERYONE`, `OPEN_ROOMS_ONLY`, or `claimTag(id)`. */
+  /**
+   * A person's id, for all their sockets, `sessionTag(id)` for one session's, `addressTag(ip)` for those
+   * from an IP address, `EVERYONE`, `OPEN_ROOMS_ONLY`, `connectionTag(id)`, `EVERY_CONNECTION`, or
+   * `claimTag(id)`.
+   */
   tag: string;
   code: CloseCode;
 }
@@ -45,6 +49,23 @@ export const EVERYONE = "*";
  * Workspace let them send before. No socket carries it, and no person's id or session's tag can be it.
  */
 export const OPEN_ROOMS_ONLY = "*open";
+
+/** What the tag for an AI app's connection starts with. */
+export const CONNECTION_TAG_PREFIX = "ai:";
+
+/**
+ * The tag a revocation names once the connection `id` of an AI app (`outside/store`) has ended, or its
+ * person may no longer come in, for what the app sends: the room turns away what the Workspace let it
+ * send before. No socket carries it.
+ */
+export const connectionTag = (id: string) => `${CONNECTION_TAG_PREFIX}${id}`;
+
+/**
+ * The tag a revocation names once turning outside AI off has ended every AI app's connection, as
+ * `connectionTag` does for one, so that a room hears of them all at once. No socket carries it, and no
+ * person's id or session's tag can be it.
+ */
+export const EVERY_CONNECTION = "*ai";
 
 /** What the tag for an account that became its email address's owner's starts with. */
 export const CLAIM_TAG_PREFIX = "c:";

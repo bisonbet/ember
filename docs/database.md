@@ -351,6 +351,9 @@ Objects, D1 or speed call for something else.
   for five minutes. It turns away a socket the Workspace let through at or before one of them, which
   was checked just before the change and slow to arrive, and any socket let through over a minute
   before it arrives, which a revocation the room has since forgotten could cover.
+  What a connected AI app sends comes by no socket, but a room turns it away in the same way: each
+  connection has a tag of its own, queued for every room its person is in as the connection ends, or
+  they're removed, banned or suspended, and one tag stands for them all as outside AI is turned off.
 - **Bans are Campfire's `bans`.** Banning someone records each address on their sessions in a `bans`
   row (workspace migration 0018), with Campfire's indexes: by address, which a room socket's check
   reads, and by person, which lifting the ban deletes. They're written in the batch that ends the
