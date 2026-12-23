@@ -263,6 +263,15 @@ describe("AppUpdates", () => {
     expect(updateWindow.isOpen).toBe(false);
   });
 
+  it("says that a version couldn't be installed to someone who asked to restart, though its window's closed", () => {
+    updater.emit("update-available", VERSION);
+    updater.emit("update-downloaded", VERSION);
+    clickItem();
+    expect(updateWindow.isOpen).toBe(false);
+    updater.emit("error", new Error("Could not get code signature for running application"));
+    expect(electron.boxes).toMatchObject([{ message: "Ember couldn't install the new version" }]);
+  });
+
   it("says what went wrong with a download it started itself to someone watching it", () => {
     updater.emit("update-available", VERSION);
     clickItem();

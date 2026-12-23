@@ -48,7 +48,7 @@ export class AppUpdates {
   #state: UpdateState = "idle";
   /** The version being downloaded, or held to install, as people see it. */
   #version = "";
-  /** Whether the person asked to look, so that they're told what comes of it rather than only of a version that's ready. */
+  /** Whether the person asked to look, or to restart, so that they're told what comes of it rather than only of a version that's ready. */
   #asked = false;
   /** The last version a test build told the person about, so it doesn't notify every four hours. */
   #announced: string | null = null;
@@ -124,6 +124,7 @@ export class AppUpdates {
 
   /** Quits the app, installs the version downloaded, and opens the app again. */
   restart(): void {
+    this.#asked = true;
     // On a Mac, the app may first wait some seconds for Squirrel to take the version from electron-updater.
     this.#window.report({ step: "restarting", version: this.#version });
     this.#updater?.quitAndInstall();
@@ -172,7 +173,7 @@ export class AppUpdates {
     }
   }
 
-  /** Whether the person asked to look, as they did until they're told what came of it. */
+  /** Whether the person asked to look, or to restart, as they did until they're told what came of it. */
   #answered(): boolean {
     const asked = this.#asked;
     this.#asked = false;
