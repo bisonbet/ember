@@ -796,7 +796,7 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
         expect(await signedInAs(response)).toMatchObject({ id: administrator.user.id, administrator: true });
         expect(await workspaceSql("SELECT issuer, subject, user_id, via FROM identities")).toEqual([{ issuer: SITE, subject: dorothy.id, user_id: administrator.user.id, via: "memberful" }]);
         // Named after who they are here, not at Memberful.
-        expect(await workspaceSql("SELECT name, username FROM users")).toEqual([{ name: ada.name, username: "adalovelace" }]);
+        expect(await workspaceSql("SELECT name, username, claimed_at FROM users")).toEqual([{ name: ada.name, username: "adalovelace", claimed_at: null }]);
         expect((await api("/api/me", { headers: as(administrator) })).status).toBe(200);
         const password = await api("/api/session", { method: "POST", headers: { "CF-Connecting-IP": nextAddress() }, body: JSON.stringify({ emailAddress: ada.emailAddress, password: ada.password }) });
         expect((await signedInAs(password)).id).toBe(administrator.user.id);
@@ -833,7 +833,9 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
         expect(await response.json()).toEqual({ user: { ...typedFirst.user, administrator: false } } satisfies MemberfulCodeSignedIn);
         expect((await signedInAs(response)).id).toBe(typedFirst.user.id);
         expect((await api("/api/me", { headers: as(typedFirst) })).status).toBe(401);
-        expect(await workspaceSql("SELECT password_digest, email_verified_at FROM users WHERE id = ?", typedFirst.user.id)).toEqual([{ password_digest: null, email_verified_at: expect.any(String) }]);
+        expect(await workspaceSql("SELECT password_digest, email_verified_at, claimed_at FROM users WHERE id = ?", typedFirst.user.id)).toEqual([
+          { password_digest: null, email_verified_at: expect.any(String), claimed_at: expect.any(String) },
+        ]);
         expect(await workspaceSql("SELECT issuer, subject, user_id FROM identities")).toEqual([{ issuer: SITE, subject: katherine.id, user_id: typedFirst.user.id }]);
         // The app they had signed in to, the one they were signing in to and the AI app connected as them are gone, and nobody else's.
         expect(await connectedApps()).toEqual({ signedIn: [administrator.user.id], signingIn: [administrator.user.id], outside: [administrator.user.id], spentTokens: [administrator.user.id] });

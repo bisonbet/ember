@@ -7,9 +7,10 @@ import type { Db } from "./db";
 /** The most due messages the alarm sends at once. It comes back at once for any more. */
 export const SCHEDULED_SENT_AT_ONCE = 10;
 
-/** A scheduled message as the room keeps it: with whose it is. */
+/** A scheduled message as the room keeps it: with whose it is, and when they last scheduled it. */
 export interface KeptScheduled extends ScheduledMessage {
   creatorId: UserId;
+  scheduledAt: string;
 }
 
 interface Row {
@@ -21,9 +22,10 @@ interface Row {
   also_send: number;
   send_at: string;
   failure: string | null;
+  created_at: string;
 }
 
-const COLUMNS = `id, creator_id, client_message_id, body, parent_id, also_send, send_at, failure`;
+const COLUMNS = `id, creator_id, client_message_id, body, parent_id, also_send, send_at, failure, created_at`;
 
 const keptOf = (row: Row): KeptScheduled => ({
   id: row.id,
@@ -31,12 +33,13 @@ const keptOf = (row: Row): KeptScheduled => ({
   clientMessageId: row.client_message_id,
   body: row.body,
   sendAt: row.send_at,
+  scheduledAt: row.created_at,
   ...(row.parent_id !== null && { parentId: row.parent_id, alsoSend: row.also_send === 1 }),
   ...(row.failure !== null && { failure: row.failure }),
 });
 
 /** `kept` as its writer hears of it. */
-export function listed({ creatorId: _, ...message }: KeptScheduled): ScheduledMessage {
+export function listed({ creatorId: _, scheduledAt: _at, ...message }: KeptScheduled): ScheduledMessage {
   return message;
 }
 
@@ -58,8 +61,8 @@ export class ScheduledMessages {
     return row ? keptOf(row) : null;
   }
 
-  /** Keeps `message`, scheduled at `now`. */
-  async keep(message: KeptScheduled, now: string): Promise<void> {
+  /** Keeps `message`. */
+  async keep(message: KeptScheduled): Promise<void> {
     await this.db.run(
       `INSERT INTO scheduled_messages (room_id, id, creator_id, client_message_id, body, parent_id, also_send, send_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       this.roomId,
@@ -70,7 +73,7 @@ export class ScheduledMessages {
       message.parentId ?? null,
       message.alsoSend ? 1 : 0,
       message.sendAt,
-      now,
+      message.scheduledAt,
     );
   }
 
@@ -79,9 +82,9 @@ export class ScheduledMessages {
     await this.db.run(`UPDATE scheduled_messages SET body = ? WHERE room_id = ? AND id = ?`, body, this.roomId, id);
   }
 
-  /** Moves the scheduled message `id` to `sendAt`, to be sent then, whatever stopped it before. */
-  async move(id: string, sendAt: string): Promise<void> {
-    await this.db.run(`UPDATE scheduled_messages SET send_at = ?, failure = NULL WHERE room_id = ? AND id = ?`, sendAt, this.roomId, id);
+  /** Moves the scheduled message `id` to `sendAt`, as its writer schedules it again at `now`, to be sent then, whatever stopped it before. */
+  async move(id: string, sendAt: string, now: string): Promise<void> {
+    await this.db.run(`UPDATE scheduled_messages SET send_at = ?, created_at = ?, failure = NULL WHERE room_id = ? AND id = ?`, sendAt, now, this.roomId, id);
   }
 
   /** Keeps the scheduled message `id` from being sent, saying why it couldn't be. */

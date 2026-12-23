@@ -16,6 +16,7 @@ import {
   ROOM_PROTOCOL,
   SCHEDULE_AHEAD_MS,
   SCHEDULE_TIME_REFUSED,
+  SCHEDULED_BEFORE_YOURS,
   SCHEDULED_GONE,
   THREAD_DELETED,
   TOO_MANY_SCHEDULED,
@@ -1536,8 +1537,16 @@ export class ChatRoom extends DurableObject<Env> {
       const body = await this.prepare(frame.body);
       if (typeof body === "string") return body;
       const { clientMessageId, parentId, alsoSend } = frame;
-      const message = { id: crypto.randomUUID(), creatorId: user.id, clientMessageId, body: body.html, sendAt: frame.sendAt, ...(parentId !== undefined && { parentId, alsoSend: alsoSend === true }) };
-      await scheduled.keep(message, new Date().toISOString());
+      const message = {
+        id: crypto.randomUUID(),
+        creatorId: user.id,
+        clientMessageId,
+        body: body.html,
+        sendAt: frame.sendAt,
+        scheduledAt: new Date().toISOString(),
+        ...(parentId !== undefined && { parentId, alsoSend: alsoSend === true }),
+      };
+      await scheduled.keep(message);
       await this.wakeInTurnAt(store.roomId, sendAt);
     }
     await this.tellScheduled(store.roomId, user.id);
@@ -1563,7 +1572,7 @@ export class ChatRoom extends DurableObject<Env> {
       case "scheduled.reschedule": {
         const sendAt = Date.parse(frame.sendAt);
         if (!isSchedulable(sendAt)) return SCHEDULE_TIME_REFUSED;
-        await scheduled.move(message.id, frame.sendAt);
+        await scheduled.move(message.id, frame.sendAt, new Date().toISOString());
         await this.wakeInTurnAt(store.roomId, sendAt);
         return null;
       }
@@ -1604,7 +1613,7 @@ export class ChatRoom extends DurableObject<Env> {
       try {
         // Asked first, for each, as the room's turn waits on nobody, and checked in its turn against revocations since.
         const authorizedAt = Date.now();
-        const writer = await workspace(this.env).scheduledWriter(roomId, message.creatorId);
+        const writer = await workspace(this.env).scheduledWriter(roomId, message.creatorId, message.scheduledAt);
         await this.serially(() => this.sendDue(roomId, message, writer, authorizedAt));
         writers.add(message.creatorId);
       } catch (error) {
@@ -1622,17 +1631,19 @@ export class ChatRoom extends DurableObject<Env> {
   /**
    * Sends `due`, a scheduled message that was due, as `writer`'s, whom the Workspace had in the room at
    * `authorizedAt`, unless it's been moved, sent or deleted since, as from its writer's tab. Forgets it once
-   * its writer isn't in the room: the Workspace had them in it no longer, or they've lost access since. The
+   * its writer isn't in the room: the Workspace had them in it no longer, or they've lost access since. Keeps
+   * one scheduled before their account was theirs alone for them to send, as someone else may have written it. The
    * Workspace's word, held up too long to trust, as by a busy room, is asked for again later, as when the
    * Workspace couldn't be asked, rather than taken as its writer gone.
    */
-  private async sendDue(roomId: RoomId, due: KeptScheduled, writer: User | null, authorizedAt: number): Promise<void> {
+  private async sendDue(roomId: RoomId, due: KeptScheduled, writer: User | "claimed since" | null, authorizedAt: number): Promise<void> {
     if (await this.isDeleted()) return;
     const scheduled = this.scheduledFor(roomId);
     const message = await scheduled.find(due.id);
     if (!message || message.failure !== undefined || message.sendAt > new Date().toISOString()) return;
     if (heldUpTooLong(authorizedAt)) throw new Error("The Workspace's word on who's in the room was held up too long to trust");
     if (!writer || (await this.revocationsFor(roomId).refuse([message.creatorId], authorizedAt))) return scheduled.remove(message.id);
+    if (writer === "claimed since") return scheduled.fail(message.id, SCHEDULED_BEFORE_YOURS);
     await this.sendScheduled(this.storeFor(roomId), writer, message);
   }
 

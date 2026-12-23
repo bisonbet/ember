@@ -2,6 +2,7 @@ import {
   MAX_SCHEDULED_MESSAGES,
   SCHEDULE_AHEAD_MS,
   SCHEDULE_TIME_REFUSED,
+  SCHEDULED_BEFORE_YOURS,
   SCHEDULED_GONE,
   THREAD_DELETED,
   TOO_MANY_SCHEDULED,
@@ -296,6 +297,36 @@ describe("Send what's due", () => {
     const sendAt = fromNow(MINUTE);
     ada.send({ type: "scheduled.reschedule", scheduledId: reply.id, sendAt });
     expect(await listed(ada)).toEqual([{ ...reply, sendAt }]);
+  });
+
+  it("holds a message scheduled before its writer's account was theirs alone, saying why, until they send or move it", async () => {
+    const room = await freshRoom("claimed");
+    const ada = await connect(room, "Ada");
+    const [first, second] = [await schedule(ada, "<p>First</p>"), await schedule(ada, "<p>Second</p>", fromNow(2 * MINUTE))];
+    // As a code emailed to an address that nothing had proved Ada's leaves it (Store.claimAccount).
+    await workspaceSql("UPDATE users SET claimed_at = ? WHERE name = 'Ada'", new Date().toISOString());
+
+    await comeDue(room);
+    expect(await runDurableObjectAlarm(roomStub(room))).toBe(true);
+    const held = await listed(ada);
+    expect(held.map(({ id, failure }) => ({ id, failure }))).toEqual(expect.arrayContaining([first, second].map(({ id }) => ({ id, failure: SCHEDULED_BEFORE_YOURS }))));
+    expect(ada.pending("message.created")).toEqual([]);
+    expect(await alarmOf(room)).toBeNull();
+
+    ada.send({ type: "scheduled.send", scheduledId: first.id });
+    expect((await created(ada, first.clientMessageId)).body).toBe("<p>First</p>");
+    ada.send({ type: "scheduled.reschedule", scheduledId: second.id, sendAt: fromNow(MINUTE) });
+    await vi.waitFor(async () => expect((await listed(ada)).map(({ id, failure }) => ({ id, failure }))).toEqual([{ id: second.id, failure: undefined }]));
+    await comeDue(room);
+    expect(await runDurableObjectAlarm(roomStub(room))).toBe(true);
+    expect((await created(ada, second.clientMessageId)).body).toBe("<p>Second</p>");
+    expect(await kept(room)).toEqual([]);
+
+    // What they schedule from then on is sent as ever.
+    const third = await schedule(ada, "<p>Third</p>");
+    await comeDue(room);
+    expect(await runDurableObjectAlarm(roomStub(room))).toBe(true);
+    expect((await created(ada, third.clientMessageId)).body).toBe("<p>Third</p>");
   });
 
   it("forgets a message its writer has left the room by the time it's due, sending nothing", async () => {

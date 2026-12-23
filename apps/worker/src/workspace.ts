@@ -6024,10 +6024,12 @@ export class Workspace extends DurableObject<Env> {
   /**
    * `writerId` as they're named now, while they're in room `roomId`, for a message they scheduled there,
    * which the room sends as theirs only then: null once they've left it, been removed from it, or can't
-   * sign in to Ember.
+   * sign in to Ember, and "claimed since" when their account became theirs alone after `scheduledAt`, when
+   * they scheduled it (`claimAccount`), if the room says, as one from before a deployment doesn't.
    */
-  async scheduledWriter(roomId: RoomId, writerId: UserId): Promise<User | null> {
-    return (await this.store.roomMember(roomId, writerId))?.member ?? null;
+  async scheduledWriter(roomId: RoomId, writerId: UserId, scheduledAt?: string): Promise<User | "claimed since" | null> {
+    const writer = (await this.store.roomMember(roomId, writerId))?.member ?? null;
+    return writer && scheduledAt !== undefined && (await this.store.claimedSince(writerId, scheduledAt)) ? "claimed since" : writer;
   }
 
   /** Whether `agentId` is one tools are picked for: @ember, whether or not it has answered yet, or an agent. */

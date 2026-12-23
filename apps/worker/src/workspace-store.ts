@@ -5111,13 +5111,14 @@ export class WorkspaceStore {
    * they may have been someone else. That's its password, its sessions, whose sockets it queues closing
    * with `code` in every room they're in, due at `dueAt`, the accounts elsewhere it's connected to, the
    * sign-ins they made, or were making, to apps, and the AI apps connected as them, with their push
-   * subscriptions. Answers whether it queued any.
+   * subscriptions. What they scheduled in rooms waits for the owner to send it (`claimedSince`). Answers
+   * whether it queued any.
    */
   async claimAccount(userId: UserId, code: CloseCode, dueAt: number, now: string): Promise<boolean> {
     const [queued] = await this.db.batch([
       // Before their sessions go, which it finds their sockets by.
       statement(QUEUE_PERSON_SESSION_REVOCATIONS, SESSION_TAG_PREFIX, code, dueAt, userId),
-      statement(`UPDATE users SET password_digest = NULL, email_verified_at = ?, updated_at = ? WHERE id = ?`, now, now, userId),
+      statement(`UPDATE users SET password_digest = NULL, email_verified_at = ?1, claimed_at = ?1, updated_at = ?1 WHERE id = ?2`, now, userId),
       statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
       statement(`DELETE FROM push_subscriptions WHERE user_id = ?`, userId),
       statement(`DELETE FROM identities WHERE user_id = ?`, userId),
@@ -5130,6 +5131,11 @@ export class WorkspaceStore {
       statement(`DELETE FROM outside_connections WHERE user_id = ?`, userId),
     ]);
     return queued!.length > 0;
+  }
+
+  /** Whether the account of `userId` became its address's owner's at `time` or after it (`claimAccount`). */
+  async claimedSince(userId: UserId, time: string): Promise<boolean> {
+    return (await this.db.all(`SELECT 1 FROM users WHERE id = ? AND claimed_at >= ?`, userId, time)).length > 0;
   }
 
   /** The people with sessions a back-channel logout from `issuer` ends (`endLoggedOutSessions`), as it names them. */
