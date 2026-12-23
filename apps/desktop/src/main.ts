@@ -98,9 +98,10 @@ function start(): void {
     });
     if (response !== 0) return;
     sites.remove(site.id);
-    // Where the site's windows are the only ones showing, another site's shows before they close, or Add
-    // Site once there's none, rather than the app being left out of sight, or quitting.
-    if (!windows.anyShowingBut(site.id)) showSite(sites.list()[0]);
+    // Where the site's windows are the only ones showing, but for the one that shows an update's download,
+    // another site's shows before they close, or Add Site once there's none, rather than the app being left
+    // out of sight, or quitting.
+    if (!windows.anyShowingBut(site.id) && !addSiteWindow.isOpen) showSite(sites.list()[0]);
     // Closed first, so that the site's pages can't keep anything in its session as it's forgotten.
     windows.close(site.id);
     await forgetSession(site.id);

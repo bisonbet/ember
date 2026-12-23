@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 import type { EventEmitter } from "node:events";
 import path from "node:path";
 import type { AppUpdates, Updater } from "../src/app-updates.ts";
+import { fakeEmber } from "./fake-sites.ts";
 import { expect, test, type App } from "./fixtures.ts";
 
 // The window that shows a new version's download. Only a packaged app with a feed of its own downloads
@@ -129,4 +130,16 @@ test("closes the window where the version can't be installed after all, saying s
   });
   expect(await boxes).toEqual(["Ember couldn't install the new version"]);
   await expect.poll(() => window.isClosed()).toBe(true);
+});
+
+test("asks for another site as the last one's removed, rather than leave only the update's window", async ({ app }) => {
+  const fernwood = await fakeEmber("Fernwood");
+  await app.add(await app.electron.firstWindow(), fernwood.origin);
+  await findVersion(app);
+  // The menu names the site only while its window's in front, where the update's comes once more as its page is ready.
+  await expect(async () => {
+    await app.clickMenu("Servers", "Fernwood");
+    await app.clickMenu("Servers", "Remove Fernwood…");
+  }).toPass();
+  await expect.poll(() => app.titles("running")).toEqual(["Add a Server", "Updating Ember"]);
 });
